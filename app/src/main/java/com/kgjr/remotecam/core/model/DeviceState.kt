@@ -14,7 +14,13 @@ data class DeviceState(
     val stream: String,
     val camera: String,
     val firmware: String,
+    val cloud: String,
+    val nonce: String,
+    val pairingOpen: Boolean,
 ) {
+    val isOnline: Boolean
+        get() = wifi == WifiStatus.Connected
+
     val isReachable: Boolean
         get() = wifi == WifiStatus.Connected && ip.isNotBlank() && token.isNotBlank()
 
@@ -39,6 +45,9 @@ data class DeviceState(
                 stream = o.optString("stream", "idle"),
                 camera = o.optString("camera", "none"),
                 firmware = o.optString("fw"),
+                cloud = o.optString("cloud", "off"),
+                nonce = o.optString("nonce"),
+                pairingOpen = o.optBoolean("pair"),
             )
         }.getOrNull()
     }

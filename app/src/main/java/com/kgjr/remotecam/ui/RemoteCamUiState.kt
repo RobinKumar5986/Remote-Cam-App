@@ -1,18 +1,25 @@
 package com.kgjr.remotecam.ui
 
 import com.kgjr.remotecam.core.model.DeviceState
+import com.kgjr.remotecam.core.model.LatencyMode
 import com.kgjr.remotecam.core.model.P2pInfo
 import com.kgjr.remotecam.core.model.PicturePreset
 import com.kgjr.remotecam.core.model.PictureSettings
-import com.kgjr.remotecam.core.model.ScannedDevice
-import com.kgjr.remotecam.core.model.LatencyMode
 import com.kgjr.remotecam.core.model.QualityChoice
+import com.kgjr.remotecam.core.model.SavedCamera
+import com.kgjr.remotecam.core.model.ScannedDevice
 import com.kgjr.remotecam.core.model.WifiStatus
 import com.kgjr.remotecam.data.ble.BleLink
+import com.kgjr.remotecam.data.cloud.CloudLink
 import com.kgjr.remotecam.data.p2p.PublicEndpoint
 import com.kgjr.remotecam.data.stream.LinkStats
 import com.kgjr.remotecam.data.stream.StreamStatus
 import com.kgjr.remotecam.data.wifi.PhoneWifi
+
+enum class PairingStatus { Idle, Reading, Saved, WindowClosed, NoCloud, Failed }
+
+// How the phone's address reaches the camera before the direct link starts.
+enum class SignalVia(val label: String) { Auto("Auto"), Bluetooth("Bluetooth"), Internet("Internet") }
 
 data class RemoteCamUiState(
     val bluetoothOn: Boolean = true,
@@ -43,6 +50,14 @@ data class RemoteCamUiState(
     val remotePhase: String = "",
     val remoteActive: Boolean = false,
     val useMobileData: Boolean = true,
+    val cameras: List<SavedCamera> = emptyList(),
+    val activeCamera: SavedCamera? = null,
+    val remoteOnly: Boolean = false,
+    val pairing: PairingStatus = PairingStatus.Idle,
+    val signalVia: SignalVia = SignalVia.Auto,
+    val cloudLink: CloudLink = CloudLink.Off,
+    val cameraOnline: Boolean? = null,
+    val videoNote: String? = null,
 ) {
     val showWifiForm: Boolean
         get() = editingWifi || device?.wifi == WifiStatus.Idle || device?.wifi == WifiStatus.Failed
@@ -58,4 +73,43 @@ data class RemoteCamUiState(
 
     val wantsVideo: Boolean
         get() = isStreaming || isStreamBusy
+
+    val bleReady: Boolean
+        get() = bleLink == BleLink.Ready
+
+    val internetReady: Boolean
+        get() = activeCamera != null && cloudLink == CloudLink.Online && cameraOnline == true
+
+    val canSendCommands: Boolean
+        get() = bleReady || internetReady
+
+    val canShowCamera: Boolean
+        get() = device != null && !showWifiForm && (device.isReachable || (remoteOnly && device.isOnline))
+
+    // The channel the next remote link will actually use, or null if the chosen one isn't available.
+    val signalRoute: SignalVia?
+        get() = when (signalVia) {
+            SignalVia.Bluetooth -> SignalVia.Bluetooth.takeIf { bleReady }
+            SignalVia.Internet -> SignalVia.Internet.takeIf { internetReady }
+            SignalVia.Auto -> when {
+                bleReady -> SignalVia.Bluetooth
+                internetReady -> SignalVia.Internet
+                else -> null
+            }
+        }
+
+    val signalProblem: String
+        get() = when {
+            signalVia == SignalVia.Bluetooth -> "Bluetooth isn't connected. Move closer, or switch to Internet."
+            activeCamera == null -> "This camera isn't saved for remote access yet. Pair it over Bluetooth first."
+            cloudLink is CloudLink.Failed -> cloudLink.reason
+            cloudLink != CloudLink.Online -> "Still connecting to the signaling broker. Try again in a moment."
+            cameraOnline == false -> "The camera is offline."
+            else -> "Waiting for the camera to report in through the broker."
+        }
+
+    fun cleared() = copy(
+        selected = null, device = null, cameraP2p = null, remoteOnly = false, activeCamera = null,
+        pairing = PairingStatus.Idle, editingWifi = false, sendingWifi = false, notice = null, videoNote = null,
+    )
 }

@@ -52,6 +52,8 @@ class BleDeviceClient(private val context: Context) {
 
     private var gatt: BluetoothGatt? = null
     private var commandChar: BluetoothGattCharacteristic? = null
+    private var profileChar: BluetoothGattCharacteristic? = null
+    @Volatile private var profileValue: String? = null
     private var pendingOp: CompletableDeferred<Boolean>? = null
 
     fun connect(address: String) {
@@ -72,6 +74,7 @@ class BleDeviceClient(private val context: Context) {
         }
         gatt = null
         commandChar = null
+        profileChar = null
         _deviceState.value = null
         _p2pInfo.value = null
         _link.value = BleLink.Disconnected
@@ -95,6 +98,14 @@ class BleDeviceClient(private val context: Context) {
                 g.writeCharacteristic(characteristic)
             }
         }
+    }
+
+    suspend fun readProfile(): String? {
+        val g = gatt ?: return null
+        val characteristic = profileChar ?: return null
+        profileValue = null
+        if (!awaitOp { g.readCharacteristic(characteristic) }) return null
+        return profileValue
     }
 
     fun release() {
@@ -132,6 +143,7 @@ class BleDeviceClient(private val context: Context) {
             awaitOp { g.readCharacteristic(p2pChar) }
         }
 
+        profileChar = service.getCharacteristic(RemoteCamProtocol.PROFILE_UUID)
         awaitOp { g.readCharacteristic(stateChar) }
         _link.value = BleLink.Ready
     }
@@ -162,6 +174,7 @@ class BleDeviceClient(private val context: Context) {
         when (characteristic.uuid) {
             RemoteCamProtocol.STATE_UUID -> DeviceState.parse(json)?.let { _deviceState.value = it }
             RemoteCamProtocol.P2P_UUID -> P2pInfo.parse(json)?.let { _p2pInfo.value = it }
+            RemoteCamProtocol.PROFILE_UUID -> profileValue = json
         }
     }
 

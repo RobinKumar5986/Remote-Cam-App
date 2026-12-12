@@ -150,6 +150,18 @@ Logcat tag `RemoteCam/P2P` shows each step: `local public endpoint`, `hole punch
 | cone / cone | Direct link should work |
 | either symmetric | Punching will probably time out, and a relay (TURN) would be needed |
 
+## Remote access (pairing + MQTT)
+
+The app ships with no broker credentials. Everything it needs comes from the camera:
+
+1. Connect to a camera over Bluetooth within 10 minutes of powering it on. The app reads the camera's profile (broker address, shared app login, camera ID, private pairing key) and saves it under **My cameras**.
+2. Away from home, tap **Watch** on a saved camera. The app logs into the broker with the saved login, sees the camera's status, and sends it a command signed with the pairing key.
+3. The phone's and camera's public addresses are swapped, both punch through their routers, and video flows directly.
+
+**Remote → Address exchange** chooses how addresses are swapped: Auto (Bluetooth when nearby, else internet), Bluetooth only, or Internet only. **Reset access** (Bluetooth only) gives the camera a new key, so every phone has to pair again.
+
+WiFi settings can only be changed over Bluetooth.
+
 ## Camera recovery
 
 If the camera module stops responding (State shows "Camera not detected"), the board retries on its own every 5 s. The **Live video** card and the **Status** tab also offer **Retry camera** (restarts only the camera driver) and **Restart board** (full reboot; the app reconnects over Bluetooth).

@@ -47,6 +47,14 @@ UI state: RemoteCamUiState (immutable data class), updated with _ui.update { }.
 - `ui.stream`, `frame` and `fps` come from the remote client while its status isn't `Idle`, and otherwise from the LAN `StreamClient`. Start/stop and profile changes are routed to whichever is active.
 - The camera's P2P info comes from BLE characteristic `7a1e0004` as `P2pInfo`.
 
+## Remote access (pairing + MQTT)
+
+- No secrets in the APK. `BleDeviceClient.readProfile()` reads characteristic `7a1e0005`; `CameraProfile.parse` turns it into a `SavedCamera` (id, BLE address, broker, app login, pairing key), stored by `CameraStore` (SharedPreferences JSON).
+- Pairing runs automatically when BLE becomes Ready (`pairWithCamera`). Status is `PairingStatus`; the window is 10 min after camera boot.
+- `data/cloud/CloudSignaling` (Paho `MqttAsyncClient`, TLS, auto-reconnect) watches `remotecam/<id>/{online,state,p2p}`. `send()` wraps commands in `{"cmd","seq","sig"}` with HMAC-SHA256(key, nonce|seq|cmd); `linkToken(seq)` derives the P2P token.
+- `SignalVia` (Auto/Bluetooth/Internet) picks the address-exchange route; `RemoteCamUiState.signalRoute` resolves it. A Bluetooth route uses the LAN session token; an Internet route uses the derived link token.
+- `remoteOnly` mode (`openCamera(saved)`) shows a camera without BLE. Cloud state has no `token`, so `canShowCamera` accepts `isOnline` there.
+
 ## App lifecycle
 
 - `MainActivity.onStop` (unless it's a config change) calls `onAppBackground()`: sends TCP `bye`, closes the stream, disconnects GATT, and returns the UI to the find screen. The current device is remembered as `pausedDevice`.

@@ -97,7 +97,7 @@ phone                                   esp32
 - `start` fields are all optional. `res` is one of `qvga` (320×240), `hvga` (480×320), `vga` (640×480), `svga` (800×600), `hd` (1280×720) or `fhd` (1920×1080); the default is `vga`. `fec` is the FEC group size (0 = off). `fps` is 1–30 (default 15). `q` is JPEG quality 10–40, where lower is better quality (default 15).
 - `report` is the camera's sender report: frames actually sent per second, average send time per frame (ms), and the target frame interval (ms). The phone's Auto quality compares it with what arrived, to tell network loss from a slow sensor.
 - The ESP32 closes the socket if nothing arrives for 10 s.
-- `bye`, or a clean socket close, is an explicit end: the ESP32 turns Bluetooth back on immediately. After an idle timeout or a send failure it keeps fast-WiFi mode for 20 s so the phone can reconnect.
+- `bye`, or a clean socket close, is an explicit end: the ESP32 turns Bluetooth back on immediately. After a send failure it keeps fast-WiFi mode for 20 s so the phone can reconnect.
 - One client at a time. A second client gets `{"t":"error","code":"busy"}` and is closed.
 
 ## 3. UDP video (ESP32 → phone), v2
@@ -172,6 +172,58 @@ STUN responses arrive on the same socket and are told apart by the magic cookie 
 2. The phone opens a UDP socket (bound to mobile data if requested) and runs STUN to get its own public address.
 3. The phone writes `{"op":"p2p",...}` over BLE. The camera starts punching towards the phone, and the phone starts punching towards the camera's `pub`.
 4. When either side receives a valid PUNCH, it adopts that packet's source address as the peer. The phone then sends `hello` (resent every 1 s until `welcome`), then `start`.
-5. Video chunks flow camera → phone. The phone pings every 3 s, and both sides time out after 12–15 s of silence.
+5. Video chunks flow camera → phone. The phone pings every 3 s. The camera closes the link after 60 s without a heartbeat (§6); the phone gives up after 12 s without any packet.
 
 Only one consumer can use the camera at a time: a LAN stream and a remote stream reject each other with `busy`.
+
+## 5. Cloud signaling (MQTT) and pairing
+
+Replaces the Bluetooth address swap when the phone is away. Only small JSON crosses the broker; video stays on the direct UDP link from §4.
+
+### Who holds what
+| Where | Holds |
+|---|---|
+| Camera firmware (`include/secrets.h`, gitignored) | Broker host, the camera's own login, the shared app login, the broker CA |
+| Camera flash (NVS, created on first boot) | 16-byte random pairing key |
+| Phone (saved per camera after pairing) | Broker host, shared app login, camera ID, pairing key |
+| App APK | Nothing secret |
+
+### Pairing (Bluetooth, once per phone)
+- BLE characteristic `7a1e0005` (read) returns the camera profile:
+  `{"v":1,"id":"RemoteCam-6E8C","host":"…","port":8883,"user":"<app user>","pass":"<app pass>","key":"<32 hex>"}`
+- It is only served for 10 minutes after power-on. Otherwise it returns `{"err":"closed"}`, or `{"err":"no_cloud"}` when the firmware has no broker login.
+- The BLE state carries `"pair": true|false` so the app can show whether the window is open.
+- BLE command `{"op":"unpair"}` replaces the key. Every saved phone must pair again.
+
+### Topics (`<id>` = BLE name)
+| Topic | Direction | Retained | Payload |
+|---|---|---|---|
+| `remotecam/<id>/online` | camera → phone | yes | `"1"` on connect, `"0"` as Last Will |
+| `remotecam/<id>/state` | camera → phone | yes | BLE State without `token`, plus `nonce` |
+| `remotecam/<id>/p2p` | camera → phone | yes | `pub`, `nat`, `p2p` |
+| `remotecam/<id>/cmd` | phone → camera | no | signed envelope (below) |
+
+### Signed commands
+Every phone shares one app login, so the broker can't tell owners apart. The camera only obeys commands signed with its pairing key:
+
+```json
+{"cmd":"{\"op\":\"p2p\",\"ip\":\"1.2.3.4\",\"port\":5000}","seq":"1765612345678","sig":"<hex>"}
+```
+
+- `sig = HMAC-SHA256(key, nonce + "|" + seq + "|" + cmd)`. `nonce` comes from the camera's cloud state and is new every boot.
+- `seq` must increase. Replays are dropped.
+- `wifi`, `forget` and `unpair` are refused over MQTT.
+
+### Session password
+For a cloud-started link, the punch/hello token is `HMAC-SHA256(key, "link|" + nonce + "|" + seq)`, first 16 hex characters. Both sides derive it; it never crosses the broker. A Bluetooth-started link still uses the LAN session token.
+
+### Remote sequence
+1. Phone connects with the saved login and subscribes to `online`, `state`, `p2p`.
+2. Phone runs STUN, then publishes a signed `p2p` command with its public address.
+3. Camera verifies it and punches using the derived token. From there it is §4: `hello`, `start`, video.
+
+## 6. Heartbeat
+
+- The app sends `{"t":"ping"}` every 3 s on the control channel (TCP for LAN, UDP for P2P). The camera answers `pong`.
+- Any control message counts as a heartbeat. If the camera hears nothing for 60 s (`kHeartbeatTimeoutMs`), it sends `{"t":"closed","reason":"heartbeat","after":60}`, stops streaming and drops the link.
+- The app treats `closed` as final (no auto-reconnect) and shows the reason in the video area.

@@ -4,11 +4,13 @@ import android.app.Application
 import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.kgjr.remotecam.core.model.CameraProfile
 import com.kgjr.remotecam.core.model.DeviceState
+import com.kgjr.remotecam.core.model.LatencyMode
 import com.kgjr.remotecam.core.model.PicturePreset
 import com.kgjr.remotecam.core.model.PictureSettings
-import com.kgjr.remotecam.core.model.LatencyMode
 import com.kgjr.remotecam.core.model.QualityChoice
+import com.kgjr.remotecam.core.model.SavedCamera
 import com.kgjr.remotecam.core.model.ScannedDevice
 import com.kgjr.remotecam.core.model.WifiStatus
 import com.kgjr.remotecam.core.protocol.RemoteCamProtocol
@@ -16,7 +18,10 @@ import com.kgjr.remotecam.core.protocol.StreamSettings
 import com.kgjr.remotecam.data.ble.BleDeviceClient
 import com.kgjr.remotecam.data.ble.BleLink
 import com.kgjr.remotecam.data.ble.BleScanner
+import com.kgjr.remotecam.data.cloud.CloudLink
+import com.kgjr.remotecam.data.cloud.CloudSignaling
 import com.kgjr.remotecam.data.p2p.RemoteStreamClient
+import com.kgjr.remotecam.data.settings.CameraStore
 import com.kgjr.remotecam.data.settings.ViewerSettingsStore
 import com.kgjr.remotecam.data.stream.AdaptiveQuality
 import com.kgjr.remotecam.data.stream.LinkStats
@@ -27,12 +32,12 @@ import com.kgjr.remotecam.data.wifi.WifiLowLatencyLock
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -46,6 +51,8 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
     private val remote = RemoteStreamClient(app)
     private val wifiLock = WifiLowLatencyLock(app)
     private val viewerSettings = ViewerSettingsStore(app)
+    private val cameraStore = CameraStore(app)
+    private val cloud = CloudSignaling()
 
     private val _ui = MutableStateFlow(
         RemoteCamUiState(
@@ -54,6 +61,7 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
             picturePreset = viewerSettings.loadPreset(),
             picture = viewerSettings.loadPicture(),
             lastDeviceAddress = viewerSettings.loadLastDevice()?.address,
+            cameras = cameraStore.all(),
         )
     )
     val ui: StateFlow<RemoteCamUiState> = _ui.asStateFlow()
@@ -65,6 +73,7 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
     private val abr = AdaptiveQuality()
     private var scanJob: Job? = null
     private var pausedDevice: ScannedDevice? = null
+    private var pausedRemote: SavedCamera? = null
     private var autoConnectAddress: String? = viewerSettings.loadLastDevice()?.address
 
     init {
@@ -73,7 +82,10 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             ble.link.collect { link ->
                 _ui.update { it.copy(bleLink = link) }
-                if (link == BleLink.Ready) _ui.value.selected?.let(::rememberDevice)
+                if (link == BleLink.Ready) {
+                    _ui.value.selected?.let(::rememberDevice)
+                    pairWithCamera()
+                }
             }
         }
         viewModelScope.launch { ble.deviceState.collect { onDeviceState(it) } }
@@ -92,10 +104,23 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { ble.p2pInfo.collect { info -> if (info != null) _ui.update { it.copy(cameraP2p = info) } } }
         viewModelScope.launch { remote.phase.collect { phase -> _ui.update { it.copy(remotePhase = phase) } } }
         viewModelScope.launch { remote.localEndpoint.collect { ep -> _ui.update { it.copy(phoneEndpoint = ep) } } }
+        viewModelScope.launch { cloud.link.collect { link -> _ui.update { it.copy(cloudLink = link) } } }
+        viewModelScope.launch { cloud.cameraOnline.collect { online -> _ui.update { it.copy(cameraOnline = online) } } }
+        viewModelScope.launch { cloud.deviceState.collect { if (_ui.value.bleLink != BleLink.Ready) onDeviceState(it) } }
+        viewModelScope.launch {
+            cloud.p2pInfo.collect { info ->
+                if (info != null && _ui.value.bleLink != BleLink.Ready) _ui.update { it.copy(cameraP2p = info) }
+            }
+        }
     }
 
     fun onAppForeground() {
         refreshBluetooth()
+        pausedRemote?.let {
+            pausedRemote = null
+            openCamera(it)
+            return
+        }
         if (!scanner.isBluetoothOn) return
         if (_ui.value.selected != null || _ui.value.scanning) return
 
@@ -105,15 +130,18 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onAppBackground() {
-        val current = _ui.value.selected
-        if (current != null && _ui.value.bleLink != BleLink.Disconnected) pausedDevice = current
+        val state = _ui.value
+        when {
+            state.selected == null -> Unit
+            state.remoteOnly -> pausedRemote = state.activeCamera
+            state.bleLink != BleLink.Disconnected -> pausedDevice = state.selected
+        }
         stopScan()
         stream.disconnect("app in background")
         remote.close("app in background")
         ble.disconnect()
-        _ui.update {
-            it.copy(selected = null, device = null, editingWifi = false, sendingWifi = false, notice = null)
-        }
+        cloud.stop()
+        _ui.update { it.cleared() }
     }
 
     fun refreshBluetooth() {
@@ -146,28 +174,82 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectDevice(device: ScannedDevice) {
         stopScan()
+        val saved = savedFor(device)
         _ui.update {
-            it.copy(selected = device, device = null, editingWifi = false, notice = null, password = "")
+            it.copy(
+                selected = device, device = null, cameraP2p = null, remoteOnly = false, activeCamera = saved,
+                pairing = if (saved != null) PairingStatus.Saved else PairingStatus.Idle,
+                editingWifi = false, notice = null, password = "",
+            )
         }
         ble.connect(device.address)
+        if (saved != null) cloud.watch(saved) else cloud.stop()
         prefillWifi()
     }
 
+    fun openCamera(camera: SavedCamera) {
+        stopScan()
+        ble.disconnect()
+        cloud.stop()
+        _ui.update {
+            it.copy(
+                selected = ScannedDevice(camera.bleAddress ?: camera.id, camera.id, 0), device = null, cameraP2p = null,
+                remoteOnly = true, activeCamera = camera, pairing = PairingStatus.Saved, editingWifi = false, notice = null,
+            )
+        }
+        cloud.watch(camera)
+    }
+
+    fun forgetCamera(camera: SavedCamera) {
+        val cameras = cameraStore.remove(camera.id)
+        _ui.update { it.copy(cameras = cameras) }
+        if (_ui.value.activeCamera?.id != camera.id) return
+        if (_ui.value.remoteOnly) {
+            leaveDevice()
+        } else {
+            cloud.stop()
+            _ui.update { it.copy(activeCamera = null, pairing = PairingStatus.Idle) }
+        }
+    }
+
+    fun saveForRemote() = pairWithCamera()
+
+    fun resetRemoteAccess() {
+        if (_ui.value.bleLink != BleLink.Ready) return
+        val id = _ui.value.activeCamera?.id ?: _ui.value.selected?.name
+        viewModelScope.launch {
+            if (!ble.send(RemoteCamProtocol.Ble.unpair())) {
+                _ui.update { it.copy(notice = "Couldn't reach the camera over Bluetooth.") }
+                return@launch
+            }
+            cloud.stop()
+            if (id != null) _ui.update { it.copy(cameras = cameraStore.remove(id), activeCamera = null) }
+            delay(UNPAIR_SETTLE_MS)
+            pairWithCamera()
+        }
+    }
+
+    fun setSignalVia(via: SignalVia) = _ui.update { it.copy(signalVia = via) }
+
     fun retryDevice() {
-        _ui.value.selected?.let { selectDevice(it) }
+        val state = _ui.value
+        if (state.remoteOnly) state.activeCamera?.let(::openCamera) else state.selected?.let(::selectDevice)
     }
 
     fun reconnectBle() {
+        if (_ui.value.remoteOnly) return
         _ui.value.selected?.let { ble.connect(it.address) }
     }
 
     fun leaveDevice() {
         autoConnectAddress = null
         pausedDevice = null
+        pausedRemote = null
         stream.disconnect("user disconnected")
         remote.close("user disconnected")
         ble.disconnect()
-        _ui.update { it.copy(selected = null, device = null, editingWifi = false, notice = null) }
+        cloud.stop()
+        _ui.update { it.cleared() }
         startScan()
     }
 
@@ -213,8 +295,8 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resetCamera() {
         viewModelScope.launch {
-            if (!ble.send(RemoteCamProtocol.Ble.cameraReset())) {
-                _ui.update { it.copy(notice = "Couldn't reach the camera over Bluetooth.") }
+            if (!sendCommand(RemoteCamProtocol.Ble.cameraReset())) {
+                _ui.update { it.copy(notice = "Couldn't reach the camera.") }
             }
         }
     }
@@ -222,7 +304,7 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
     fun rebootCamera() {
         stream.close("camera rebooting")
         remote.close("camera rebooting")
-        viewModelScope.launch { ble.send(RemoteCamProtocol.Ble.reboot()) }
+        viewModelScope.launch { sendCommand(RemoteCamProtocol.Ble.reboot()) }
     }
 
     fun forgetWifi() {
@@ -233,33 +315,26 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
     fun setUseMobileData(enabled: Boolean) = _ui.update { it.copy(useMobileData = enabled) }
 
     fun connectRemote() {
-        val device = _ui.value.device ?: return
-        viewModelScope.launch {
-            stream.disconnect("switching to remote link")
-            val local = remote.prepare(_ui.value.useMobileData) ?: return@launch
-            val camera = _ui.value.cameraP2p
-            if (camera == null || !camera.isKnown) {
-                remote.fail("The camera hasn't found its public address yet. Wait a few seconds and try again.")
-                return@launch
-            }
-            if (!ble.send(RemoteCamProtocol.Ble.p2p(local.host, local.port))) {
-                remote.fail("Couldn't send this phone's address to the camera over Bluetooth.")
-                return@launch
-            }
-            remote.connect(camera.host, camera.port, device.token)
-        }
+        _ui.update { it.copy(videoNote = null) }
+        openRemoteLink(null)
     }
 
     fun disconnectRemote() {
+        _ui.update { it.copy(videoNote = "You closed the direct link.") }
         remote.close("user closed remote link")
-        if (_ui.value.bleLink == BleLink.Ready) viewModelScope.launch { ble.send(RemoteCamProtocol.Ble.p2pStop()) }
+        if (_ui.value.canSendCommands) viewModelScope.launch { sendCommand(RemoteCamProtocol.Ble.p2pStop()) }
     }
 
     fun startStream() {
-        if (remote.isActive && _ui.value.stream is StreamStatus.Error) remote.close("retrying locally")
+        _ui.update { it.copy(videoNote = null) }
+        if (remote.isActive && _ui.value.stream is StreamStatus.Error) remote.close("retrying")
         abr.onStreamStarted()
         if (remote.isActive) {
             remote.start(abr.settings)
+            return
+        }
+        if (_ui.value.remoteOnly) {
+            openRemoteLink(abr.settings)
             return
         }
         val device = _ui.value.device ?: return
@@ -273,6 +348,7 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stopStream() {
+        _ui.update { it.copy(videoNote = "You stopped the video.") }
         if (remote.isActive) {
             remote.stop()
             return
@@ -315,6 +391,67 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
         applyPicturePreset(PicturePreset.Default)
     }
 
+    // Reads the camera profile over Bluetooth and saves it, so this phone can reach the camera from anywhere.
+    private fun pairWithCamera() {
+        val device = _ui.value.selected ?: return
+        if (_ui.value.bleLink != BleLink.Ready) return
+        _ui.update { it.copy(pairing = PairingStatus.Reading) }
+        viewModelScope.launch {
+            val profile = CameraProfile.parse(ble.readProfile(), device.address)
+            val saved = _ui.value.activeCamera
+            when (profile) {
+                is CameraProfile.Ready -> {
+                    val camera = if (saved != null && saved.sameLogin(profile.camera)) saved else profile.camera
+                    val cameras = cameraStore.save(camera)
+                    _ui.update { it.copy(cameras = cameras, activeCamera = camera, pairing = PairingStatus.Saved) }
+                    cloud.watch(camera)
+                }
+                CameraProfile.WindowClosed ->
+                    _ui.update { it.copy(pairing = if (saved != null) PairingStatus.Saved else PairingStatus.WindowClosed) }
+                CameraProfile.NoCloud -> _ui.update { it.copy(pairing = PairingStatus.NoCloud) }
+                CameraProfile.Invalid ->
+                    _ui.update { it.copy(pairing = if (saved != null) PairingStatus.Saved else PairingStatus.Failed) }
+            }
+        }
+    }
+
+    private fun openRemoteLink(startWith: StreamSettings?) {
+        val device = _ui.value.device ?: return
+        viewModelScope.launch {
+            stream.disconnect("switching to remote link")
+            val route = _ui.value.signalRoute
+            val local = remote.prepare(_ui.value.useMobileData) ?: return@launch
+            if (route == null) {
+                remote.fail(_ui.value.signalProblem)
+                return@launch
+            }
+            val camera = _ui.value.cameraP2p
+            if (camera == null || !camera.isKnown) {
+                remote.fail("The camera hasn't found its public address yet. Wait a few seconds and try again.")
+                return@launch
+            }
+            val command = RemoteCamProtocol.Ble.p2p(local.host, local.port)
+            val token = when (route) {
+                SignalVia.Bluetooth -> device.token.takeIf { ble.send(command) }
+                else -> cloud.send(command)?.let(cloud::linkToken)
+            }
+            if (token == null) {
+                remote.fail("Couldn't send this phone's address to the camera over ${route.label.lowercase()}.")
+                return@launch
+            }
+            remote.connect(camera.host, camera.port, token, startWith)
+        }
+    }
+
+    private suspend fun sendCommand(json: String): Boolean =
+        if (_ui.value.bleLink == BleLink.Ready) ble.send(json) else cloud.send(json) != null
+
+    private fun savedFor(device: ScannedDevice): SavedCamera? =
+        _ui.value.cameras.firstOrNull { it.bleAddress == device.address || it.id == device.name }
+
+    private fun SavedCamera.sameLogin(other: SavedCamera) =
+        id == other.id && host == other.host && port == other.port && user == other.user && pass == other.pass && key == other.key
+
     private fun configureQuality(choice: QualityChoice) {
         val fixed = choice.fixedLevel
         if (fixed == null) abr.useAuto() else abr.useFixed(fixed)
@@ -353,12 +490,15 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
         if (next == null) return
         val previous = _ui.value.device
         _ui.update { it.copy(device = next) }
-        val tokenChanged = previous != null && previous.token != next.token
-        if (tokenChanged) {
+        val restarted = previous != null &&
+            ((previous.token.isNotBlank() && next.token.isNotBlank() && previous.token != next.token) ||
+                (previous.nonce.isNotBlank() && next.nonce.isNotBlank() && previous.nonce != next.nonce))
+        if (restarted) {
             stream.close("camera rebooted")
             remote.close("camera rebooted")
+        } else if (next.wifi != WifiStatus.Connected) {
+            stream.close("camera left WiFi")
         }
-        else if (next.wifi != WifiStatus.Connected) stream.close("camera left WiFi")
     }
 
     private fun prefillWifi() {
@@ -384,10 +524,12 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
         stream.release()
         remote.release()
         ble.release()
+        cloud.release()
     }
 
     private companion object {
         const val SCAN_DURATION_MS = 15_000L
         const val BLE_RESUME_DELAY_MS = 2_000L
+        const val UNPAIR_SETTLE_MS = 600L
     }
 }

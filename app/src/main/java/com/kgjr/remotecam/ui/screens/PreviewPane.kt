@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +13,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,7 +29,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kgjr.remotecam.data.ble.BleLink
@@ -96,12 +98,14 @@ private fun TopBar(state: RemoteCamUiState, showingOriginal: Boolean, modifier: 
     }
 }
 
+// Scrolls sideways so every value stays readable on narrow screens instead of being cut off.
 @Composable
 private fun StatsBar(link: LinkStats, modifier: Modifier) {
     Row(
         modifier = modifier
             .fillMaxWidth()
             .background(RcColors.Scrim)
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = Space.lg, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(Space.lg),
         verticalAlignment = Alignment.CenterVertically,
@@ -109,24 +113,18 @@ private fun StatsBar(link: LinkStats, modifier: Modifier) {
         Stat("Buffer", "${link.bufferMs} ms")
         Stat("Jitter", "${link.jitterMs} ms")
         Stat("Loss", "%.1f%%".format(link.lossPercent), if (link.lossPercent > 3f) RcColors.Warning else RcColors.TextPrimary)
-        if (link.recoveredChunks > 0) Stat("FEC", "${link.recoveredChunks}")
+        Stat("FEC", "${link.recoveredChunks}")
         Stat("Rate", formatRate(link.kbps))
-        Spacer(Modifier.weight(1f))
-        Text(
-            "Hold to compare",
-            style = MaterialTheme.typography.labelMedium,
-            color = RcColors.TextMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Spacer(Modifier.width(Space.md))
+        Text("Hold to compare", style = MaterialTheme.typography.labelMedium, color = RcColors.TextMuted, softWrap = false)
     }
 }
 
 @Composable
 private fun Stat(label: String, value: String, valueColor: Color = RcColors.TextPrimary) {
     Row(horizontalArrangement = Arrangement.spacedBy(Space.xs), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = RcColors.TextMuted, maxLines = 1)
-        Text(value, style = MaterialTheme.typography.labelMedium, color = valueColor, maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = RcColors.TextMuted, softWrap = false)
+        Text(value, style = MaterialTheme.typography.labelMedium, color = valueColor, softWrap = false)
     }
 }
 
@@ -145,13 +143,20 @@ private fun Placeholder(state: RemoteCamUiState) {
     }
 }
 
-private fun placeholderText(state: RemoteCamUiState): Pair<String, String> = when {
-    state.selected == null -> "No camera selected" to "Pick your RemoteCam from the list to get started."
-    state.stream is StreamStatus.Connecting -> "Connecting to video" to "Opening a direct link to the camera."
-    state.stream is StreamStatus.Reconnecting -> "Reconnecting" to "The video link dropped. Trying again…"
-    state.stream is StreamStatus.Streaming -> "Waiting for frames" to "The first image is on its way."
-    state.device?.isReachable == true && !state.showWifiForm -> "Camera ready" to "Press Start video to watch."
-    state.bleLink != BleLink.Ready -> "Connecting" to "Talking to the camera over Bluetooth."
-    state.showWifiForm -> "Set up WiFi" to "Send your WiFi details so the camera can stream to this phone."
-    else -> "Almost there" to "Waiting for the camera to join WiFi."
+private fun placeholderText(state: RemoteCamUiState): Pair<String, String> {
+    val stream = state.stream
+    return when {
+        state.selected == null -> "No camera selected" to "Pick a saved camera, or one nearby, to get started."
+        stream is StreamStatus.Error -> "Video ended" to stream.message
+        stream is StreamStatus.Connecting -> "Connecting to video" to "Opening a direct link to the camera."
+        stream is StreamStatus.Reconnecting -> "Reconnecting" to "The video link dropped. Trying again…"
+        stream is StreamStatus.Streaming -> "Waiting for frames" to "The first image is on its way."
+        state.videoNote != null -> "Video stopped" to "${state.videoNote} Press Start video to watch again."
+        state.remoteOnly && state.cameraOnline == false -> "Camera offline" to "It will show up here as soon as it's back online."
+        state.canShowCamera -> "Camera ready" to "Press Start video to watch."
+        state.remoteOnly -> "Reaching the camera" to "Connecting through the internet broker."
+        state.bleLink != BleLink.Ready -> "Connecting" to "Talking to the camera over Bluetooth."
+        state.showWifiForm -> "Set up WiFi" to "Send your WiFi details so the camera can stream to this phone."
+        else -> "Almost there" to "Waiting for the camera to join WiFi."
+    }
 }

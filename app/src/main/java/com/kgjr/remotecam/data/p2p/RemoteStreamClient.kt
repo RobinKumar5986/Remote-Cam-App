@@ -135,6 +135,7 @@ class RemoteStreamClient(context: Context) {
 
     fun stop() {
         wantStreaming = false
+        pipeline.clear()
         if (welcomed) scope.launch { sendControl(RemoteCamProtocol.Tcp.stop()) }
     }
 
@@ -275,6 +276,10 @@ class RemoteStreamClient(context: Context) {
                 streaming = false
                 pipeline.clear()
                 _status.value = StreamStatus.Ready(lastCamera)
+            }
+            "closed" -> {
+                session?.cancel()
+                fail(RemoteCamProtocol.closedReason(message))
             }
             "report" -> pipeline.onSenderReport(
                 message.optDouble("fps", 0.0).toFloat(), message.optInt("send", 0), message.optInt("interval", 0)

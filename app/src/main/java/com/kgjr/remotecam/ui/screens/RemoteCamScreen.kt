@@ -56,7 +56,10 @@ fun RemoteCamScreen(viewModel: RemoteCamViewModel, onEnableBluetooth: () -> Unit
         ) {
             BrandHeader()
             if (state.selected == null) {
-                FindCameraPane(state, viewModel::startScan, onEnableBluetooth, viewModel::selectDevice)
+                FindCameraPane(
+                    state, viewModel::startScan, onEnableBluetooth, viewModel::selectDevice,
+                    viewModel::openCamera, viewModel::forgetCamera,
+                )
             } else {
                 CameraPane(state, actions)
             }
@@ -91,6 +94,9 @@ private fun cameraActions(viewModel: RemoteCamViewModel) = CameraActions(
     onConnectRemote = viewModel::connectRemote,
     onDisconnectRemote = viewModel::disconnectRemote,
     onUseMobileDataChange = viewModel::setUseMobileData,
+    onSaveForRemote = viewModel::saveForRemote,
+    onResetRemoteAccess = viewModel::resetRemoteAccess,
+    onSignalViaChange = viewModel::setSignalVia,
 )
 
 @Composable
@@ -104,7 +110,7 @@ private fun BrandHeader() {
         }
         Column {
             Text("RemoteCam", style = MaterialTheme.typography.headlineSmall, color = RcColors.TextPrimary)
-            Text("ESP32 camera · direct stream", style = MaterialTheme.typography.bodySmall, color = RcColors.TextMuted)
+            Text("ESP32 camera · direct P2P stream", style = MaterialTheme.typography.bodySmall, color = RcColors.TextMuted)
         }
     }
 }

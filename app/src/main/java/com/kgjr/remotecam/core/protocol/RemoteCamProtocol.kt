@@ -11,6 +11,7 @@ object RemoteCamProtocol {
     val COMMAND_UUID: UUID = UUID.fromString("7a1e0002-5c3a-4d2b-9f6e-2b8c4a9d1e01")
     val STATE_UUID: UUID = UUID.fromString("7a1e0003-5c3a-4d2b-9f6e-2b8c4a9d1e01")
     val P2P_UUID: UUID = UUID.fromString("7a1e0004-5c3a-4d2b-9f6e-2b8c4a9d1e01")
+    val PROFILE_UUID: UUID = UUID.fromString("7a1e0005-5c3a-4d2b-9f6e-2b8c4a9d1e01")
     val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     const val BLE_MTU = 247
 
@@ -26,6 +27,11 @@ object RemoteCamProtocol {
     const val MAX_PACKET_BYTES = 4 * 1024 * 1024
 
     const val PING_INTERVAL_MS = 3_000L
+
+    fun closedReason(message: JSONObject): String = when (message.optString("reason")) {
+        "heartbeat" -> "The camera closed the link: it didn't hear from this phone for ${message.optInt("after", 60)} s."
+        else -> "The camera closed the link."
+    }
     const val CONNECT_TIMEOUT_MS = 5_000
     const val READ_TIMEOUT_MS = 12_000
 
@@ -45,6 +51,8 @@ object RemoteCamProtocol {
         fun cameraReset(): String = JSONObject().put("op", "camera_reset").toString()
 
         fun reboot(): String = JSONObject().put("op", "reboot").toString()
+
+        fun unpair(): String = JSONObject().put("op", "unpair").toString()
     }
 
     object Tcp {
