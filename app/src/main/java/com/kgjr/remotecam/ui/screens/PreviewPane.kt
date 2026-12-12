@@ -4,12 +4,15 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,25 +23,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kgjr.remotecam.data.ble.BleLink
+import com.kgjr.remotecam.data.stream.LinkStats
 import com.kgjr.remotecam.data.stream.StreamStatus
 import com.kgjr.remotecam.ui.RemoteCamUiState
 import com.kgjr.remotecam.ui.components.EnhancedFrame
-import com.kgjr.remotecam.ui.components.StatusPill
+import com.kgjr.remotecam.ui.components.OverlayPill
+import com.kgjr.remotecam.ui.theme.Radius
 import com.kgjr.remotecam.ui.theme.RcColors
+import com.kgjr.remotecam.ui.theme.Space
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
-fun PreviewPane(state: RemoteCamUiState, frame: Bitmap?, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(18.dp)
+fun PreviewPane(state: RemoteCamUiState, frames: StateFlow<Bitmap?>, modifier: Modifier = Modifier) {
+    val frame by frames.collectAsStateWithLifecycle()
     var showOriginal by remember { mutableStateOf(false) }
     Box(
         modifier = modifier
-            .clip(shape)
+            .clip(Radius.xl)
             .background(RcColors.Preview)
-            .border(1.dp, RcColors.Outline, shape)
+            .border(1.dp, RcColors.Outline, Radius.xl)
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     showOriginal = true
@@ -48,62 +58,100 @@ fun PreviewPane(state: RemoteCamUiState, frame: Bitmap?, modifier: Modifier = Mo
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (frame != null) {
-            EnhancedFrame(frame, state.picture, Modifier.fillMaxSize(), enhance = !showOriginal)
-            if (showOriginal) {
-                StatusPill(
-                    text = "ORIGINAL",
-                    color = RcColors.TextSecondary,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
-                )
-            }
+        val current = frame
+        if (current != null) {
+            EnhancedFrame(current, state.picture, Modifier.fillMaxSize(), enhance = !showOriginal)
         } else {
             Placeholder(state)
         }
 
-        val stream = state.stream
-        if (stream is StreamStatus.Reconnecting) {
-            StatusPill(
-                text = "RECONNECTING · attempt ${stream.attempt}",
-                color = RcColors.Warning,
-                modifier = Modifier.align(Alignment.TopStart).padding(16.dp),
-            )
-        }
-        if (stream is StreamStatus.Streaming) {
-            StatusPill(
-                text = "LIVE · ${stream.resolution.uppercase()} · ${stream.transport.uppercase()} · ${state.fps} fps",
-                color = RcColors.Live,
-                modifier = Modifier.align(Alignment.TopStart).padding(16.dp),
-            )
+        TopBar(state, showOriginal && frame != null, Modifier.align(Alignment.TopStart))
+        if (state.stream is StreamStatus.Streaming) {
+            StatsBar(state.link, Modifier.align(Alignment.BottomStart))
         }
     }
 }
 
 @Composable
+private fun TopBar(state: RemoteCamUiState, showingOriginal: Boolean, modifier: Modifier) {
+    val stream = state.stream
+    Row(
+        modifier = modifier.fillMaxWidth().padding(Space.lg),
+        horizontalArrangement = Arrangement.spacedBy(Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when (stream) {
+            is StreamStatus.Streaming -> {
+                val height = state.link.height
+                val size = if (height > 0) "${height}p" else stream.resolution.uppercase()
+                OverlayPill("LIVE · $size · ${state.fps} fps", dot = RcColors.Live)
+                val tags = listOfNotNull(if (state.quality.isAuto) "AUTO" else null, stream.transport.uppercase())
+                OverlayPill(tags.joinToString(" · "))
+            }
+            is StreamStatus.Reconnecting -> OverlayPill("Reconnecting · attempt ${stream.attempt}", dot = RcColors.Warning)
+            else -> Unit
+        }
+        Spacer(Modifier.weight(1f))
+        if (showingOriginal) OverlayPill("Original")
+    }
+}
+
+@Composable
+private fun StatsBar(link: LinkStats, modifier: Modifier) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(RcColors.Scrim)
+            .padding(horizontal = Space.lg, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.lg),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Stat("Buffer", "${link.bufferMs} ms")
+        Stat("Jitter", "${link.jitterMs} ms")
+        Stat("Loss", "%.1f%%".format(link.lossPercent), if (link.lossPercent > 3f) RcColors.Warning else RcColors.TextPrimary)
+        if (link.recoveredChunks > 0) Stat("FEC", "${link.recoveredChunks}")
+        Stat("Rate", formatRate(link.kbps))
+        Spacer(Modifier.weight(1f))
+        Text(
+            "Hold to compare",
+            style = MaterialTheme.typography.labelMedium,
+            color = RcColors.TextMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun Stat(label: String, value: String, valueColor: Color = RcColors.TextPrimary) {
+    Row(horizontalArrangement = Arrangement.spacedBy(Space.xs), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = RcColors.TextMuted, maxLines = 1)
+        Text(value, style = MaterialTheme.typography.labelMedium, color = valueColor, maxLines = 1)
+    }
+}
+
+private fun formatRate(kbps: Long) = if (kbps >= 1000) "%.1f Mbps".format(kbps / 1000f) else "$kbps kbps"
+
+@Composable
 private fun Placeholder(state: RemoteCamUiState) {
     val (title, body) = placeholderText(state)
     Column(
-        modifier = Modifier.widthIn(max = 420.dp).padding(24.dp),
+        modifier = Modifier.widthIn(max = 420.dp).padding(Space.xl),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Space.sm),
     ) {
         Text(title, style = MaterialTheme.typography.headlineSmall, color = RcColors.TextPrimary, textAlign = TextAlign.Center)
-        Text(
-            body,
-            style = MaterialTheme.typography.bodyMedium,
-            color = RcColors.TextSecondary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 8.dp),
-        )
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = RcColors.TextSecondary, textAlign = TextAlign.Center)
     }
 }
 
 private fun placeholderText(state: RemoteCamUiState): Pair<String, String> = when {
     state.selected == null -> "No camera selected" to "Pick your RemoteCam from the list to get started."
-    state.bleLink != BleLink.Ready -> "Connecting" to "Talking to the camera over Bluetooth."
-    state.showWifiForm -> "Set up WiFi" to "Send your WiFi details so the camera can stream to this phone."
     state.stream is StreamStatus.Connecting -> "Connecting to video" to "Opening a direct link to the camera."
     state.stream is StreamStatus.Reconnecting -> "Reconnecting" to "The video link dropped. Trying again…"
     state.stream is StreamStatus.Streaming -> "Waiting for frames" to "The first image is on its way."
-    state.device?.isReachable == true -> "Camera ready" to "Press Start video to watch."
+    state.device?.isReachable == true && !state.showWifiForm -> "Camera ready" to "Press Start video to watch."
+    state.bleLink != BleLink.Ready -> "Connecting" to "Talking to the camera over Bluetooth."
+    state.showWifiForm -> "Set up WiFi" to "Send your WiFi details so the camera can stream to this phone."
     else -> "Almost there" to "Waiting for the camera to join WiFi."
 }

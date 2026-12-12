@@ -2,11 +2,54 @@ package com.kgjr.remotecam.core.model
 
 import com.kgjr.remotecam.core.protocol.StreamSettings
 
-enum class StreamProfile(val label: String, val hint: String, val settings: StreamSettings) {
-    Smooth("Smooth", "320×240 · fastest", StreamSettings(resolution = "qvga", fps = 25, quality = 12)),
-    Balanced("Balanced", "640×480 · light", StreamSettings(resolution = "vga", fps = 20, quality = 22)),
-    Sharp("Sharp", "640×480 · detailed", StreamSettings(resolution = "vga", fps = 15, quality = 12)),
-    Detail("Detail", "800×600 · slowest", StreamSettings(resolution = "svga", fps = 10, quality = 15)),
+data class QualityLevel(val label: String, val settings: StreamSettings)
+
+object QualityLadder {
+    // Ordered low → high. Auto walks these steps; neighbouring steps differ in JPEG quality or fps before resolution.
+    val steps = listOf(
+        QualityLevel("240p", StreamSettings(resolution = "qvga", fps = 15, quality = 20)),
+        QualityLevel("240p", StreamSettings(resolution = "qvga", fps = 20, quality = 12)),
+        QualityLevel("320p", StreamSettings(resolution = "hvga", fps = 20, quality = 15)),
+        QualityLevel("480p", StreamSettings(resolution = "vga", fps = 20, quality = 22)),
+        QualityLevel("480p", StreamSettings(resolution = "vga", fps = 20, quality = 14)),
+        QualityLevel("600p", StreamSettings(resolution = "svga", fps = 15, quality = 16)),
+        QualityLevel("720p", StreamSettings(resolution = "hd", fps = 12, quality = 16)),
+    )
+
+    val fullHd = QualityLevel("1080p", StreamSettings(resolution = "fhd", fps = 5, quality = 18))
+
+    const val AUTO_START_STEP = 3
+}
+
+enum class QualityChoice(val label: String, val hint: String, private val step: Int?) {
+    Auto("Auto", "Adapts to the link", null),
+    P240("240p", "Fastest", 1),
+    P320("320p", "Light", 2),
+    P480("480p", "Balanced", 4),
+    P600("600p", "Sharper", 5),
+    P720("720p", "HD, ~12 fps", 6),
+    P1080("1080p", "Full HD, ~5 fps", null);
+
+    val isAuto: Boolean get() = this == Auto
+
+    val fixedLevel: QualityLevel?
+        get() = when {
+            this == P1080 -> QualityLadder.fullHd
+            step != null -> QualityLadder.steps[step]
+            else -> null
+        }
+}
+
+enum class LatencyMode(
+    val label: String,
+    val hint: String,
+    val minBufferMs: Long,
+    val maxBufferMs: Long,
+    val jitterCoverage: Float,
+) {
+    Low("Low", "Instant, may stutter", 0, 200, 0.5f),
+    Balanced("Balanced", "Smooth, ~0.05–0.3 s", 40, 300, 1.0f),
+    Smooth("Smooth", "Very smooth, 1–2 s", 1_000, 2_000, 2f),
 }
 
 data class PictureSettings(

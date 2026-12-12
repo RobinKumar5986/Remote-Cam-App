@@ -2,12 +2,15 @@ package com.kgjr.remotecam.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,71 +19,93 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kgjr.remotecam.ui.RemoteCamViewModel
+import com.kgjr.remotecam.ui.theme.Radius
 import com.kgjr.remotecam.ui.theme.RcColors
+import com.kgjr.remotecam.ui.theme.Sizes
+import com.kgjr.remotecam.ui.theme.Space
 
 @Composable
 fun RemoteCamScreen(viewModel: RemoteCamViewModel, onEnableBluetooth: () -> Unit) {
     val state by viewModel.ui.collectAsStateWithLifecycle()
-    val frame by viewModel.frame.collectAsStateWithLifecycle()
+    val actions = remember(viewModel) { cameraActions(viewModel) }
 
     KeepScreenOn(state.isStreaming)
-
-    val actions = CameraActions(
-        onLeave = viewModel::leaveDevice,
-        onRetry = viewModel::retryDevice,
-        onReconnectBle = viewModel::reconnectBle,
-        onSsidChange = viewModel::onSsidChange,
-        onPasswordChange = viewModel::onPasswordChange,
-        onUsePhoneWifi = viewModel::usePhoneWifi,
-        onSendWifi = viewModel::sendWifi,
-        onEditWifi = viewModel::editWifi,
-        onCancelEditWifi = viewModel::cancelEditWifi,
-        onForgetWifi = viewModel::forgetWifi,
-        onStartStream = viewModel::startStream,
-        onStopStream = viewModel::stopStream,
-        onProfileChange = viewModel::setProfile,
-        onPictureChange = viewModel::setPicture,
-        onPresetSelect = viewModel::applyPicturePreset,
-        onResetAll = viewModel::resetAllSettings,
-    )
 
     Row(
         modifier = Modifier
             .fillMaxSize()
             .background(RcColors.Background)
             .safeDrawingPadding()
-            .padding(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(Space.lg),
+        horizontalArrangement = Arrangement.spacedBy(Space.lg),
     ) {
         Column(
             modifier = Modifier
-                .width(360.dp)
+                .width(Sizes.panelWidth)
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(Space.lg),
         ) {
-            AppHeader()
+            BrandHeader()
             if (state.selected == null) {
                 FindCameraPane(state, viewModel::startScan, onEnableBluetooth, viewModel::selectDevice)
             } else {
                 CameraPane(state, actions)
             }
+            Spacer(Modifier.size(Space.sm))
         }
 
-        PreviewPane(state, frame, Modifier.weight(1f).fillMaxHeight())
+        // Frames are collected inside PreviewPane so a new frame redraws only the video, not the panel.
+        PreviewPane(state, viewModel.frame, Modifier.weight(1f).fillMaxHeight())
     }
 }
 
+private fun cameraActions(viewModel: RemoteCamViewModel) = CameraActions(
+    onLeave = viewModel::leaveDevice,
+    onRetry = viewModel::retryDevice,
+    onReconnectBle = viewModel::reconnectBle,
+    onSsidChange = viewModel::onSsidChange,
+    onPasswordChange = viewModel::onPasswordChange,
+    onRefreshWifi = viewModel::refreshPhoneWifi,
+    onSendWifi = viewModel::sendWifi,
+    onEditWifi = viewModel::editWifi,
+    onCancelEditWifi = viewModel::cancelEditWifi,
+    onForgetWifi = viewModel::forgetWifi,
+    onResetCamera = viewModel::resetCamera,
+    onRebootCamera = viewModel::rebootCamera,
+    onStartStream = viewModel::startStream,
+    onStopStream = viewModel::stopStream,
+    onQualityChange = viewModel::setQuality,
+    onLatencyChange = viewModel::setLatency,
+    onPictureChange = viewModel::setPicture,
+    onPresetSelect = viewModel::applyPicturePreset,
+    onResetAll = viewModel::resetAllSettings,
+    onConnectRemote = viewModel::connectRemote,
+    onDisconnectRemote = viewModel::disconnectRemote,
+    onUseMobileDataChange = viewModel::setUseMobileData,
+)
+
 @Composable
-private fun AppHeader() {
-    Column {
-        Text("RemoteCam", style = MaterialTheme.typography.headlineSmall, color = RcColors.TextPrimary)
-        Text("ESP32 camera · direct stream", style = MaterialTheme.typography.bodySmall, color = RcColors.TextMuted)
+private fun BrandHeader() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+        Box(
+            modifier = Modifier.size(36.dp).clip(Radius.md).background(RcColors.AccentContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(12.dp).clip(Radius.pill).background(RcColors.Accent))
+        }
+        Column {
+            Text("RemoteCam", style = MaterialTheme.typography.headlineSmall, color = RcColors.TextPrimary)
+            Text("ESP32 camera · direct stream", style = MaterialTheme.typography.bodySmall, color = RcColors.TextMuted)
+        }
     }
 }
 

@@ -34,34 +34,71 @@ app/src/main/java/com/kgjr/remotecam/
   core/
     protocol/RemoteCamProtocol.kt UUIDs, packet types, JSON message builders (mirrors docs/PROTOCOL.md)
     model/DeviceState.kt          parsed BLE state, ScannedDevice
-    model/ViewerSettings.kt       StreamProfile, PictureSettings, PicturePreset
+    model/ViewerSettings.kt       QualityLadder, QualityChoice, LatencyMode, PictureSettings, PicturePreset
   data/
     ble/BleScanner.kt             BLE scan filtered by service UUID (Flow)
     ble/BleDeviceClient.kt        GATT client: MTU, discovery, notify, serialized ops, commands
     wifi/PhoneWifiProvider.kt     current SSID and band for pre-fill
     stream/StreamClient.kt        TCP control session, UDP video receive, TCP fallback, auto-reconnect
-    stream/UdpFrameAssembler.kt   rebuilds JPEGs from UDP chunks, drops incomplete frames
-    stream/FrameDecoder.kt        latest-frame-wins decoding with a reusable bitmap pool
+    stream/UdpFrameAssembler.kt   rebuilds JPEGs from UDP chunks, FEC recovery, drops incomplete frames
+    stream/VideoPipeline.kt       adaptive jitter buffer, paced playout, decoding, LinkStats
+    stream/AdaptiveQuality.kt     Auto quality ladder + FEC on/off from LinkStats
+    p2p/StunClient.kt             public address + NAT type via STUN
+    p2p/CellularNetwork.kt        binds the remote socket to mobile data
+    p2p/RemoteStreamClient.kt     hole punching, UDP control, remote video
     settings/ViewerSettingsStore  saved quality profile and picture settings
   ui/
     RemoteCamViewModel.kt         single source of truth, orchestrates data layer
     RemoteCamUiState.kt           immutable UI state
-    screens/                      RemoteCamScreen (layout), FindCameraPane, CameraPane, PreviewPane, VideoSettingsSection, PermissionScreen
-    components/Components.kt      shared buttons, text field, status pill, panel
+    screens/                      RemoteCamScreen (layout), FindCameraPane, CameraPane (header + video card + tabs),
+                                  StatusTab, RemoteTab, QualityTab, PictureTab, WifiSetupCard, PreviewPane, PermissionScreen
+    components/Components.kt      design-system components: RcCard, buttons, RcTextField, StatusChip, OverlayPill,
+                                  InfoRow, Notice, SegmentedTabs, ChoiceGrid, SettingSlider
     components/EnhancedFrame.kt   frame renderer: colour matrix + AGSL shader (denoise, CAS sharpen, detail, shadows)
-    theme/                        dark colour palette, typography
+    theme/                        Midnight Iris palette (Color.kt), Space/Radius/Sizes tokens (Dimens.kt), typography
 docs/PROTOCOL.md                  wire protocol, shared with the firmware
 AI_CONTEXT.md                     orientation for AI assistants
 ```
 
-## Video quality and picture controls
+## Video quality, latency and picture controls
 
-| Profile  | Sent from camera          | Use when                          |
-|----------|---------------------------|-----------------------------------|
-| Smooth   | 320×240, q12, up to 25 fps | Weak or busy WiFi, motion matters |
-| Balanced | 640×480, q22, up to 20 fps | Default: small frames, good detail |
-| Sharp    | 640×480, q12, up to 15 fps | Strong WiFi, detail matters       |
-| Detail   | 800×600, q15, up to 10 fps | Mostly still scenes               |
+### Quality: Auto or fixed
+
+**Auto** (default) works like the adaptive streaming in video-call apps. Each second the app measures received fps, packet loss and jitter, and moves along this ladder:
+
+| Step | Resolution | JPEG q | fps |
+|------|-----------|--------|-----|
+| 0 | 240p (320×240) | 20 | 15 |
+| 1 | 240p | 12 | 20 |
+| 2 | 320p (480×320) | 15 | 20 |
+| 3 | 480p (640×480) | 22 | 20 ← start |
+| 4 | 480p | 14 | 20 |
+| 5 | 600p (800×600) | 16 | 15 |
+| 6 | 720p (1280×720) | 16 | 12 |
+
+- **Down fast:** 2 bad seconds (loss > 6 %, jitter > 250 ms, or fps collapsing).
+- **Up slowly:** 8 healthy seconds, and never within 15 s of a step down.
+- The camera sends a **report** every second (frames it actually sent, time spent sending). If frames are sent but don't arrive, that's the network, so Auto steps down. If the sensor itself is slow (dim light), nothing is lost, and Auto leaves the resolution alone instead of restarting the camera for nothing.
+- Resolution changes restart the camera driver, so Auto allows at most one every 10 s.
+- **FEC** (one parity packet per 5) switches on as soon as loss appears and off after 30 s without loss.
+
+The fixed choices are 240p, 320p, 480p, 600p and 720p. **1080p** is manual only: the OV3660 manages only about 5 fps at Full HD.
+
+### Latency: the jitter buffer
+
+| Mode | Buffer | Feel |
+|------|--------|------|
+| Low | 0–200 ms | Near-instant; stutters on a bad network |
+| Balanced (default) | 40–300 ms | Smooth with little delay; follows measured jitter |
+| Smooth | 1–2 s | Like YouTube Live: very smooth, clearly delayed |
+
+Frames carry the camera's capture time. The buffer shows them at even intervals, grows immediately when jitter rises, and shrinks slowly (40 ms/s) once the network calms down.
+
+### Live stats
+
+While streaming, the preview shows `LIVE · AUTO 480p · P2P · 20 fps` on the left and `buffer · jitter · loss · fixed · kbps` on the right. Logcat tags: `RemoteCam/Stream`, `RemoteCam/P2P` (per-second stats) and `RemoteCam/ABR` (every quality change and its reason).
+
+### Picture
 
 Frames are compressed harder on the camera (JPEG drops fine detail), then enhanced on the phone's GPU in a single shader pass:
 
@@ -84,15 +121,38 @@ Frames are compressed harder on the camera (JPEG drops fine detail), then enhanc
 | Low light | Dark rooms: lifts shadows, strong noise reduction |
 | Clean     | Heavily compressed profiles (Balanced/Smooth) |
 
-Moving any slider switches to **Custom**. **Hold the video** to compare with the original. **Reset all settings** restores Balanced + Natural. The profile, preset and every slider are saved in SharedPreferences (`viewer_settings`).
+Moving any slider switches to **Custom**. **Hold the video** to compare with the original. **Reset all settings** restores Auto quality, Balanced latency and the Natural picture. The profile, preset and every slider are saved in SharedPreferences (`viewer_settings`).
 
 Enhancement runs at display time, so it costs no decode time and never changes what is sent.
 
 ## Design
 
-- Dark, minimal, always dark (no dynamic colour). Text colours are set explicitly on every surface, so nothing disappears in dark mode.
-- Landscape only (`sensorLandscape`). Controls sit on the left (360 dp) and the live preview fills the rest.
-- The screen stays on while video is live.
+- **Layout:** landscape only. A 372 dp control panel sits on the left, and the live preview fills the rest.
+- **Panel:** brand header, then the camera header (name + Bluetooth chip + Disconnect), then the **Live video** card (Start/Stop, always visible), then four tabs: **Status**, **Remote**, **Quality**, **Picture**.
+- **Preview overlays:** a top row holds the `LIVE · 480p · 20 fps` and `AUTO · UDP` pills, and "Original" while holding. A bottom stats bar shows buffer, jitter, loss, FEC and rate, plus "Hold to compare". Nothing overlaps.
+- **Colours ("Midnight Iris"):** neutral surfaces stepped by elevation (`Background → Surface → SurfaceRaised → SurfaceHigh`), one iris accent `#8B9DFF`, and status colours for success, warning, danger and live. Every text colour is chosen for at least 4.5:1 contrast on the surface it sits on. It is always dark, with no dynamic colour.
+- **WiFi setup:** the SSID field has a ↻ button that re-reads the phone's current WiFi name, for when you've switched networks.
+
+## Remote link test (stage 2 proof of concept)
+
+Tests a direct phone ↔ camera connection over the internet. It uses no server for video; the addresses are swapped over Bluetooth for now.
+
+1. Make sure the camera is on WiFi and the app is connected over Bluetooth. **Remote link (test)** shows the camera's public address and NAT type.
+2. Leave **Use mobile data** on. The app sends this test over mobile data even if the phone is on WiFi, exactly as if you were away from home.
+3. Tap **Connect remotely**. The app finds the phone's public address, sends it over Bluetooth, and both sides punch through.
+4. When it says "Connected directly over the internet", tap **Start video**. The badge shows `P2P`.
+5. You can now walk out of Bluetooth range; video keeps flowing over the internet.
+
+Logcat tag `RemoteCam/P2P` shows each step: `local public endpoint`, `hole punched`, `remote session authenticated`, and `stats[p2p]`.
+
+| NAT (camera / phone) | Expected result |
+|---|---|
+| cone / cone | Direct link should work |
+| either symmetric | Punching will probably time out, and a relay (TURN) would be needed |
+
+## Camera recovery
+
+If the camera module stops responding (State shows "Camera not detected"), the board retries on its own every 5 s. The **Live video** card and the **Status** tab also offer **Retry camera** (restarts only the camera driver) and **Restart board** (full reboot; the app reconnects over Bluetooth).
 
 ## Lifecycle
 

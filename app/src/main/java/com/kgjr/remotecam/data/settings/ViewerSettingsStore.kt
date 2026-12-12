@@ -5,15 +5,20 @@ import androidx.core.content.edit
 import com.kgjr.remotecam.core.model.PicturePreset
 import com.kgjr.remotecam.core.model.PictureSettings
 import com.kgjr.remotecam.core.model.ScannedDevice
-import com.kgjr.remotecam.core.model.StreamProfile
+import com.kgjr.remotecam.core.model.LatencyMode
+import com.kgjr.remotecam.core.model.QualityChoice
 
 class ViewerSettingsStore(context: Context) {
 
     private val prefs = context.getSharedPreferences("viewer_settings", Context.MODE_PRIVATE)
 
-    fun loadProfile(): StreamProfile = enumOrDefault(KEY_PROFILE, StreamProfile.Balanced)
+    fun loadQuality(): QualityChoice = enumOrDefault(KEY_QUALITY, QualityChoice.Auto)
 
-    fun saveProfile(profile: StreamProfile) = prefs.edit { putString(KEY_PROFILE, profile.name) }
+    fun saveQuality(choice: QualityChoice) = prefs.edit { putString(KEY_QUALITY, choice.name) }
+
+    fun loadLatency(): LatencyMode = enumOrDefault(KEY_LATENCY, LatencyMode.Balanced)
+
+    fun saveLatency(mode: LatencyMode) = prefs.edit { putString(KEY_LATENCY, mode.name) }
 
     fun loadPreset(): PicturePreset = enumOrDefault(KEY_PRESET, PicturePreset.Default)
 
@@ -64,7 +69,8 @@ class ViewerSettingsStore(context: Context) {
         runCatching { enumValueOf<T>(prefs.getString(key, null) ?: "") }.getOrDefault(default)
 
     private companion object {
-        const val KEY_PROFILE = "profile"
+        const val KEY_QUALITY = "quality"
+        const val KEY_LATENCY = "latency"
         const val KEY_PRESET = "picture_preset"
         const val KEY_SHARPNESS = "sharpness"
         const val KEY_DETAIL = "detail"

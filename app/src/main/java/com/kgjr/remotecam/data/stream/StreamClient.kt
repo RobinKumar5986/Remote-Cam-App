@@ -2,6 +2,7 @@ package com.kgjr.remotecam.data.stream
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.kgjr.remotecam.core.model.LatencyMode
 import com.kgjr.remotecam.core.protocol.RemoteCamProtocol
 import com.kgjr.remotecam.core.protocol.StreamSettings
 import kotlinx.coroutines.CoroutineScope
@@ -62,11 +63,15 @@ class StreamClient {
     private val _status = MutableStateFlow<StreamStatus>(StreamStatus.Idle)
     val status: StateFlow<StreamStatus> = _status.asStateFlow()
 
-    private val decoder = FrameDecoder(TAG).also { d ->
+    private val pipeline = VideoPipeline(TAG).also { d ->
         d.start(scope) { (_status.value as? StreamStatus.Streaming)?.transport ?: "?" }
     }
-    val frame: StateFlow<Bitmap?> = decoder.frame
-    val measuredFps: StateFlow<Int> = decoder.fps
+    val frame: StateFlow<Bitmap?> = pipeline.frame
+    val stats: StateFlow<LinkStats> = pipeline.stats
+
+    fun setLatency(mode: LatencyMode) {
+        pipeline.latency = mode
+    }
 
     @Volatile private var socket: Socket? = null
     @Volatile private var output: DataOutputStream? = null
@@ -109,7 +114,7 @@ class StreamClient {
         socket = null
         output = null
         session = null
-        decoder.clear()
+        pipeline.clear()
         _status.value = StreamStatus.Idle
     }
 
@@ -237,7 +242,9 @@ class StreamClient {
             }
             val frame = current.assembler.accept(buffer, packet.length) ?: continue
             current.lastUdpFrameAt = System.currentTimeMillis()
-            decoder.submit(frame.jpeg, 0, frame.jpeg.size, current.assembler.takeDropped())
+            pipeline.submit(
+                frame.jpeg, 0, frame.jpeg.size, frame.captureMs, current.assembler.takeDropped(), frame.recoveredChunks
+            )
         }
     }
 
@@ -255,7 +262,7 @@ class StreamClient {
             when (type) {
                 RemoteCamProtocol.PACKET_CONTROL -> {
                     val message = JSONObject(payload.toString(Charsets.UTF_8))
-                    if (message.optString("t") != "pong") Log.d(TAG, "control <- $message")
+                    if (message.optString("t") !in QUIET_MESSAGES) Log.d(TAG, "control <- $message")
                     handleControl(message)
                 }
                 RemoteCamProtocol.PACKET_FRAME -> {
@@ -264,7 +271,7 @@ class StreamClient {
                     val seq = readUInt32(payload, 0)
                     val gap = if (lastSeq >= 0 && seq > lastSeq + 1) (seq - lastSeq - 1).toInt() else 0
                     lastSeq = seq
-                    decoder.submit(payload, offset, length - offset, gap)
+                    pipeline.submit(payload, offset, length - offset, readUInt32(payload, 4), gap)
                 }
             }
         }
@@ -281,6 +288,7 @@ class StreamClient {
                 val transport = message.optString("transport", "tcp")
                 session?.let {
                     it.assembler.reset()
+                    it.assembler.setFecGroup(message.optInt("fec", 0))
                     it.udpActive = transport == "udp"
                     it.udpStartedAt = System.currentTimeMillis()
                     it.lastUdpFrameAt = 0L
@@ -292,8 +300,11 @@ class StreamClient {
             "stopped" -> {
                 session?.udpActive = false
                 _status.value = StreamStatus.Ready(lastCamera)
-                decoder.clear()
+                pipeline.clear()
             }
+            "report" -> pipeline.onSenderReport(
+                message.optDouble("fps", 0.0).toFloat(), message.optInt("send", 0), message.optInt("interval", 0)
+            )
             "error" -> {
                 val code = message.optString("code")
                 Log.w(TAG, "camera error: $code")
@@ -342,6 +353,7 @@ class StreamClient {
     }
 
     private companion object {
+        val QUIET_MESSAGES = setOf("pong", "report")
         const val TAG = "RemoteCam/Stream"
         const val TCP_RECEIVE_BUFFER = 256 * 1024
         const val UDP_RECEIVE_BUFFER = 1024 * 1024

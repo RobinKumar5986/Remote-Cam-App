@@ -31,12 +31,21 @@ UI state: RemoteCamUiState (immutable data class), updated with _ui.update { }.
 - The video frame is a separate StateFlow, so 15 fps updates don't recompose the control panel.
 - A BLE drop keeps the last DeviceState, so an active TCP stream keeps running. Only a token change or WiFi loss closes it.
 - `StreamClient` reconnects automatically while the user wants video (`Reconnecting` status, backoff of 1–5 s, at most 8 attempts; the counter resets after a 10 s stable session). `auth`/`busy` errors are fatal.
-- Decoding goes through `FrameDecoder`: network threads `submit()` JPEGs, and one decode coroutine always takes the newest (older undecoded frames are skipped, never queued). Bitmaps are reused from a 4-slot pool (`inBitmap`). Logcat `stats[...]` shows shown vs received fps, skipped, lost, KB/frame and decode ms.
+- Video path: network threads, then `UdpFrameAssembler` (v2 header with captureMs, XOR FEC recovery), then `VideoPipeline.submit()`. The pipeline is an adaptive jitter buffer: it estimates base transit (min over 10 s) and jitter (p95 over 5 s), and shows each frame at captureMs + base + bufferDelay, with bufferDelay bounded by `LatencyMode`. It decodes at display time into a 4-bitmap pool and publishes `LinkStats` every second.
+- `AdaptiveQuality` (receiver-side ABR) consumes `LinkStats`, including the camera's `report` (senderFps, senderSendMs, senderIntervalMs). The link is bad when there is loss, delivery (received/sent) is below 0.75, jitter is high, or the sender is busy sending (send ≥ 90 % of the interval). Low fps with full delivery counts as a camera limit and is ignored. It walks `QualityLadder.steps` (down after 2 bad seconds, up after 8 good ones, at most one resolution change per 10 s, 4 s settle) and toggles FEC (group 5).
+- Rendering: `frame` is collected inside `PreviewPane` only, and `CameraActions` is `remember`ed, so new frames don't recompose the control panel. The ViewModel's `onLinkStats` pushes the returned `StreamSettings` with `start` to whichever client is active.
 - Video arrives over UDP (`UdpFrameAssembler` reassembles chunks and drops incomplete frames). `StreamClient.tick` falls back to TCP frames if no UDP frame arrives within 3 s. Logcat `stats[udp|tcp]` lines include the dropped-frame count.
-- Quality: `StreamProfile` (core/model/ViewerSettings.kt) maps presets to `StreamSettings` sent in `start`. Changing it while live re-sends `start`. `PictureSettings` drive `EnhancedFrame`: a ColorMatrix for contrast/brightness/saturation/warmth (all APIs), plus one AGSL RuntimeShader pass (API 33+, gated by `isGpuEnhanceSupported`; each stage is skipped when its slider is 0) doing a bilateral denoise, then CAS sharpening, then wide-radius detail, then a shadow gamma lift. Shader sample offsets are in source pixels (`radius` = upscale factor). `PicturePreset` holds the named presets; editing a slider sets `Custom`. Holding the preview passes `enhance = false` for an A/B view. `ViewerSettingsStore` persists the profile, preset and sliders; `resetAllSettings` clears it and restores Balanced + Natural.
+- Quality: `QualityChoice` (Auto or a fixed `QualityLevel`) and `LatencyMode` are persisted in `ViewerSettingsStore`. `PictureSettings` drive `EnhancedFrame`: a ColorMatrix for contrast/brightness/saturation/warmth (all APIs), plus one AGSL RuntimeShader pass (API 33+, gated by `isGpuEnhanceSupported`; each stage is skipped when its slider is 0) doing a bilateral denoise, then CAS sharpening, then wide-radius detail, then a shadow gamma lift. Shader sample offsets are in source pixels (`radius` = upscale factor). `PicturePreset` holds the named presets; editing a slider sets `Custom`. Holding the preview passes `enhance = false` for an A/B view. `ViewerSettingsStore` persists the profile, preset and sliders; `resetAllSettings` clears it and restores Balanced + Natural.
 - `WifiLowLatencyLock` (WIFI_MODE_FULL_LOW_LATENCY) is held while video is wanted. Phone-side WiFi power save otherwise delays TCP round trips.
 - Stream logs use the Logcat tag `RemoteCam/Stream` (per-second fps, KB/frame, decode ms, frame gaps).
 - The TCP connection is opened lazily on **Start video** (`connect(..., startWith = settings)`). It is closed when the BLE state shows the token changed (camera rebooted) or the WiFi isn't connected.
+
+## Remote link (stage 2 proof of concept)
+
+- `data/p2p/RemoteStreamClient`: `prepare(useMobileData)` opens a UDP socket (bound to cellular via `CellularNetwork` if asked) and runs `StunClient.discover`. Then `connect(cameraHost, cameraPort, token)` punches (0x10 + token), sends `hello` until `welcome`, then `start`. Video arrives as 0x03 chunks into its own `UdpFrameAssembler` + `FrameDecoder`.
+- The ViewModel's `connectRemote()` is the signaling step: it sends `RemoteCamProtocol.Ble.p2p(ip, port)` over BLE. Swap this call for MQTT later and nothing else changes.
+- `ui.stream`, `frame` and `fps` come from the remote client while its status isn't `Idle`, and otherwise from the LAN `StreamClient`. Start/stop and profile changes are routed to whichever is active.
+- The camera's P2P info comes from BLE characteristic `7a1e0004` as `P2pInfo`.
 
 ## App lifecycle
 
@@ -56,8 +65,10 @@ UI state: RemoteCamUiState (immutable data class), updated with _ui.update { }.
 
 ## UI rules
 
-- Always dark. Colours come from `ui/theme/RcColors`. Set text colours explicitly (`TextPrimary`, `TextSecondary`, `TextMuted`) so nothing goes low-contrast. Never use dynamic colour.
-- Reuse `ui/components/Components.kt` (PanelSection, PrimaryButton, SecondaryButton, QuietButton, RcTextField, StatusPill, InfoRow, Notice, InlineProgress) instead of raw Material widgets.
+- **Colours:** only from `ui/theme/RcColors` (Midnight Iris). Surfaces step `Background → Surface → SurfaceRaised (cards) → SurfaceHigh (inputs/tiles)`. Text uses `TextPrimary/Secondary/Muted`, the accent is `Accent` / `AccentContainer` / `AccentText`, and status uses the `Tone` enum. Never use dynamic colour or raw hex in screens.
+- **Spacing and shapes:** only from `ui/theme/Dimens.kt` (`Space.xs…xl`, `Radius.sm…xl/pill`, `Sizes`).
+- **Components:** build screens from `ui/components/Components.kt` (RcCard, PrimaryButton, SecondaryButton, QuietButton, RcTextField(trailing), StatusChip, OverlayPill, InfoRow, Notice(Tone), SegmentedTabs, ChoiceGrid, SettingSlider, Hint, SectionLabel). Add new shared pieces there, not inline.
+- **Structure:** `CameraPane` holds the header, `VideoCard` and the tabs. Each tab is its own file (`StatusTab`, `RemoteTab`, `QualityTab`, `PictureTab`). Preview overlays live only in `PreviewPane`'s `TopBar` and `StatsBar`.
 - Copy is short, plain, and action-oriented.
 
 ## Code rules
@@ -70,4 +81,4 @@ UI state: RemoteCamUiState (immutable data class), updated with _ui.update { }.
 
 - **New BLE command:** a builder in `RemoteCamProtocol.Ble`, a ViewModel function that calls `ble.send(...)`, firmware `handleBleCommand`, and both PROTOCOL.md copies.
 - **New TCP control message:** `RemoteCamProtocol.Tcp`, `StreamClient.handleControl`, firmware `StreamServer::handleControl`, and both PROTOCOL.md copies.
-- **Change stream presets:** `StreamProfile` in `core/model/ViewerSettings.kt` (firmware limits in `config.h`: fps ≤ 30, q 10–40).
+- **Tune quality or latency:** the ladder is in `QualityLadder` and the buffer bounds in `LatencyMode` (`core/model/ViewerSettings.kt`). ABR thresholds are in `AdaptiveQuality`. Firmware limits are in `config.h` (fps ≤ 30, q 10–40, FEC group ≤ 10).

@@ -30,11 +30,15 @@ The phone requests MTU 247 before writing. All payloads are UTF-8 JSON.
 {"op":"wifi","ssid":"HomeWiFi","pass":"secret"}
 {"op":"forget"}
 {"op":"refresh"}
+{"op":"camera_reset"}
+{"op":"reboot"}
 ```
 
 - `wifi`: the ESP32 tries to join the network. Credentials are saved to NVS only after the connection succeeds.
 - `forget`: erases saved credentials and disconnects.
 - `refresh`: re-sends the State notification right away.
+- `camera_reset`: restarts the camera driver (3 attempts, then falls back to VGA). The board also retries on its own every 5 s while the camera is down; State shows `"camera":"none"` until it recovers.
+- `reboot`: restarts the whole board after about 300 ms. The session token changes, so the phone must reconnect.
 
 ### State (ESP32 → phone, read / notify)
 
@@ -67,7 +71,7 @@ Every packet in both directions:
 | type   | Name    | Direction    | Payload                                                  |
 |--------|---------|--------------|----------------------------------------------------------|
 | `0x01` | CONTROL | both         | UTF-8 JSON, max 1024 bytes                                |
-| `0x02` | FRAME   | ESP32→phone  | `seq` uint32 BE, `timestampMs` uint32 BE, then JPEG bytes |
+| `0x02` | FRAME   | ESP32→phone  | `seq` uint32 BE, `captureMs` uint32 BE, then JPEG bytes |
 
 FRAME packets are only used in TCP mode (fallback).
 
@@ -84,29 +88,38 @@ phone                                   esp32
   │◀── {"t":"stopped"} ──│
   │── {"t":"ping"} ──▶│   every 3 s
   │◀── {"t":"pong"} ──│
+  │◀── {"t":"report","fps":14.8,"send":22,"interval":50} ──│   every 1 s while streaming
   │── {"t":"bye"} ──▶│   app closing / backgrounded; ESP32 closes the socket
 ```
 
 - `start` may include `"udp": <port>`, the phone's local UDP port. Frames are then sent over UDP to the phone's IP on that port, and `started` answers with `"transport":"udp"`. Without `udp`, frames use TCP FRAME packets and `"transport":"tcp"`.
 - If no complete UDP frame arrives within 3 s of `started`, the phone sends `start` again without `udp` to fall back to TCP.
-- `start` fields are all optional. `res` is one of `qvga`, `vga`, `svga`, `hd` (default `vga`). `fps` is 1–30 (default 15). `q` is JPEG quality 10–40, where lower is better quality (default 15).
+- `start` fields are all optional. `res` is one of `qvga` (320×240), `hvga` (480×320), `vga` (640×480), `svga` (800×600), `hd` (1280×720) or `fhd` (1920×1080); the default is `vga`. `fec` is the FEC group size (0 = off). `fps` is 1–30 (default 15). `q` is JPEG quality 10–40, where lower is better quality (default 15).
+- `report` is the camera's sender report: frames actually sent per second, average send time per frame (ms), and the target frame interval (ms). The phone's Auto quality compares it with what arrived, to tell network loss from a slow sensor.
 - The ESP32 closes the socket if nothing arrives for 10 s.
 - `bye`, or a clean socket close, is an explicit end: the ESP32 turns Bluetooth back on immediately. After an idle timeout or a send failure it keeps fast-WiFi mode for 20 s so the phone can reconnect.
 - One client at a time. A second client gets `{"t":"error","code":"busy"}` and is closed.
 
-## 3. UDP video (ESP32 → phone)
+## 3. UDP video (ESP32 → phone), v2
 
-Each JPEG is split into chunks of at most 1400 bytes. Every datagram:
+Each JPEG is split into data chunks of at most 1400 bytes. Every datagram has a 17-byte header:
 
 ```
-+------+-----------------+----------------+----------------+-------------------+-----------+
-| 0x03 | frameId u32 BE  | index u16 BE   | count u16 BE   | frameSize u32 BE  | chunk     |
-+------+-----------------+----------------+----------------+-------------------+-----------+
-  1 B        4 B              2 B              2 B               4 B            ≤1400 B
++------+----------------+---------------+---------------+------------------+-------------------+---------+
+| type | frameId u32 BE | index u16 BE  | count u16 BE  | frameSize u32 BE | captureMs u32 BE  | payload |
++------+----------------+---------------+---------------+------------------+-------------------+---------+
+  1 B        4 B              2 B             2 B              4 B                4 B           ≤1400 B
 ```
 
-- The chunk at `index` starts at byte `index * 1400` of the JPEG.
-- The phone shows a frame once all `count` chunks have arrived. Incomplete older frames are dropped, never waited for.
+| type   | Meaning |
+|--------|---------|
+| `0x03` | Data chunk. `index` = chunk number; its bytes start at `index * 1400` of the JPEG |
+| `0x04` | FEC parity. `index` = group number; payload (1400 B) = XOR of the group's data chunks, zero-padded |
+
+- `count` is always the number of data chunks. `captureMs` is the camera's `millis()` when the frame was captured. The phone's jitter buffer uses it to pace playout.
+- **FEC:** when `start` has `"fec": G` (1–10, 0 = off), the camera sends one parity chunk after every G data chunks (and after the last one). If exactly one data chunk of a group is lost, the phone rebuilds it by XOR-ing the parity with the group's other chunks. `started` echoes `"fec"`.
+- Chunks are sent in bursts of 8 with a 0.4 ms pause, so big frames don't overflow the AP or the phone's socket.
+- The phone shows a frame once all `count` data chunks are present (received or recovered). Older incomplete frames are dropped, never waited for.
 - `frameId` restarts at 0 on every `started`.
 
 ### Errors (ESP32 → phone)
@@ -117,3 +130,48 @@ Each JPEG is split into chunks of at most 1400 bytes. Every datagram:
 {"t":"error","code":"camera"}    camera not available or capture failed
 {"t":"error","code":"bad_request"}
 ```
+
+## 4. Remote link (stage 2 proof of concept)
+
+Lets the phone reach the camera over the internet without a server for video. For now the addresses are exchanged over BLE (phone next to the camera); MQTT will replace exactly that step later.
+
+### BLE additions
+
+| Item | UUID | Properties |
+|------|------|------------|
+| P2P info | `7a1e0004-5c3a-4d2b-9f6e-2b8c4a9d1e01` | read, notify |
+
+```json
+{"pub":"49.37.12.8:41022","nat":"cone","p2p":"idle"}
+```
+
+- `pub`: the camera's public address for its UDP port 5051, as seen by STUN (`stun.l.google.com:19302`, `stun.cloudflare.com:3478`). It's refreshed every 15 s, which also keeps the NAT mapping open.
+- `nat`: `cone` when both STUN servers see the same port (punchable), `symmetric` when they differ (direct link unlikely), and `unknown` otherwise.
+- `p2p`: `idle`, `punching`, `connected` or `streaming`.
+
+Commands:
+
+```json
+{"op":"p2p","ip":"<phone public ip>","port":<phone public port>}
+{"op":"p2p_stop"}
+```
+
+### UDP packets (camera port 5051 ↔ phone's STUN-discovered socket)
+
+| First byte | Name    | Payload |
+|------------|---------|---------|
+| `0x10`     | PUNCH   | session token (ASCII). Sent by both sides every 200 ms until the other side's packet arrives, then every 5 s as a keepalive |
+| `0x01`     | CONTROL | UTF-8 JSON: the same `hello`/`welcome`/`start`/`started`/`stop`/`stopped`/`ping`/`pong`/`bye`/`error` messages as TCP |
+| `0x03`     | CHUNK   | the same video chunk format as section 3 (`started` answers `"transport":"p2p"`) |
+
+STUN responses arrive on the same socket and are told apart by the magic cookie `21 12 A4 42` at bytes 4–7.
+
+### Sequence
+
+1. The camera keeps its STUN mapping fresh and publishes `pub`/`nat` over BLE.
+2. The phone opens a UDP socket (bound to mobile data if requested) and runs STUN to get its own public address.
+3. The phone writes `{"op":"p2p",...}` over BLE. The camera starts punching towards the phone, and the phone starts punching towards the camera's `pub`.
+4. When either side receives a valid PUNCH, it adopts that packet's source address as the peer. The phone then sends `hello` (resent every 1 s until `welcome`), then `start`.
+5. Video chunks flow camera → phone. The phone pings every 3 s, and both sides time out after 12–15 s of silence.
+
+Only one consumer can use the camera at a time: a LAN stream and a remote stream reject each other with `busy`.

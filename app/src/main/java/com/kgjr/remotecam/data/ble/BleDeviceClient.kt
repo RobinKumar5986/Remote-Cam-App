@@ -12,6 +12,7 @@ import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
 import com.kgjr.remotecam.core.model.DeviceState
+import com.kgjr.remotecam.core.model.P2pInfo
 import com.kgjr.remotecam.core.protocol.RemoteCamProtocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +47,9 @@ class BleDeviceClient(private val context: Context) {
     private val _deviceState = MutableStateFlow<DeviceState?>(null)
     val deviceState: StateFlow<DeviceState?> = _deviceState.asStateFlow()
 
+    private val _p2pInfo = MutableStateFlow<P2pInfo?>(null)
+    val p2pInfo: StateFlow<P2pInfo?> = _p2pInfo.asStateFlow()
+
     private var gatt: BluetoothGatt? = null
     private var commandChar: BluetoothGattCharacteristic? = null
     private var pendingOp: CompletableDeferred<Boolean>? = null
@@ -69,6 +73,7 @@ class BleDeviceClient(private val context: Context) {
         gatt = null
         commandChar = null
         _deviceState.value = null
+        _p2pInfo.value = null
         _link.value = BleLink.Disconnected
     }
 
@@ -121,10 +126,21 @@ class BleDeviceClient(private val context: Context) {
         val stateChar = service.getCharacteristic(RemoteCamProtocol.STATE_UUID) ?: return fail("State characteristic missing")
         commandChar = service.getCharacteristic(RemoteCamProtocol.COMMAND_UUID) ?: return fail("Command characteristic missing")
 
-        g.setCharacteristicNotification(stateChar, true)
-        val cccd = stateChar.getDescriptor(RemoteCamProtocol.CCCD_UUID) ?: return fail("Notify descriptor missing")
+        if (!subscribe(g, stateChar)) return fail("Could not subscribe to device state")
+        service.getCharacteristic(RemoteCamProtocol.P2P_UUID)?.let { p2pChar ->
+            subscribe(g, p2pChar)
+            awaitOp { g.readCharacteristic(p2pChar) }
+        }
+
+        awaitOp { g.readCharacteristic(stateChar) }
+        _link.value = BleLink.Ready
+    }
+
+    private suspend fun subscribe(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic): Boolean {
+        g.setCharacteristicNotification(characteristic, true)
+        val cccd = characteristic.getDescriptor(RemoteCamProtocol.CCCD_UUID) ?: return false
         val enable = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-        val subscribed = awaitOp {
+        return awaitOp {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 g.writeDescriptor(cccd, enable) == BluetoothStatusCodes.SUCCESS
             } else {
@@ -134,10 +150,6 @@ class BleDeviceClient(private val context: Context) {
                 g.writeDescriptor(cccd)
             }
         }
-        if (!subscribed) return fail("Could not subscribe to device state")
-
-        awaitOp { g.readCharacteristic(stateChar) }
-        _link.value = BleLink.Ready
     }
 
     private fun fail(reason: String) {
@@ -146,8 +158,11 @@ class BleDeviceClient(private val context: Context) {
     }
 
     private fun onStateBytes(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-        if (characteristic.uuid != RemoteCamProtocol.STATE_UUID) return
-        DeviceState.parse(value.toString(Charsets.UTF_8))?.let { _deviceState.value = it }
+        val json = value.toString(Charsets.UTF_8)
+        when (characteristic.uuid) {
+            RemoteCamProtocol.STATE_UUID -> DeviceState.parse(json)?.let { _deviceState.value = it }
+            RemoteCamProtocol.P2P_UUID -> P2pInfo.parse(json)?.let { _p2pInfo.value = it }
+        }
     }
 
     private val callback = object : BluetoothGattCallback() {

@@ -7,26 +7,34 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import com.kgjr.remotecam.core.model.DeviceState
+import com.kgjr.remotecam.core.model.LatencyMode
 import com.kgjr.remotecam.core.model.PicturePreset
 import com.kgjr.remotecam.core.model.PictureSettings
-import com.kgjr.remotecam.core.model.StreamProfile
+import com.kgjr.remotecam.core.model.QualityChoice
 import com.kgjr.remotecam.core.model.WifiStatus
 import com.kgjr.remotecam.data.ble.BleLink
 import com.kgjr.remotecam.data.stream.StreamStatus
 import com.kgjr.remotecam.ui.RemoteCamUiState
-import com.kgjr.remotecam.ui.components.InfoRow
+import com.kgjr.remotecam.ui.components.Hint
 import com.kgjr.remotecam.ui.components.InlineProgress
 import com.kgjr.remotecam.ui.components.Notice
-import com.kgjr.remotecam.ui.components.PanelSection
 import com.kgjr.remotecam.ui.components.PrimaryButton
 import com.kgjr.remotecam.ui.components.QuietButton
-import com.kgjr.remotecam.ui.components.RcTextField
+import com.kgjr.remotecam.ui.components.RcCard
 import com.kgjr.remotecam.ui.components.SecondaryButton
+import com.kgjr.remotecam.ui.components.SegmentedTabs
+import com.kgjr.remotecam.ui.components.StatusChip
+import com.kgjr.remotecam.ui.components.Tone
 import com.kgjr.remotecam.ui.theme.RcColors
+import com.kgjr.remotecam.ui.theme.Space
 
 data class CameraActions(
     val onLeave: () -> Unit,
@@ -34,156 +42,106 @@ data class CameraActions(
     val onReconnectBle: () -> Unit,
     val onSsidChange: (String) -> Unit,
     val onPasswordChange: (String) -> Unit,
-    val onUsePhoneWifi: () -> Unit,
+    val onRefreshWifi: () -> Unit,
     val onSendWifi: () -> Unit,
     val onEditWifi: () -> Unit,
     val onCancelEditWifi: () -> Unit,
     val onForgetWifi: () -> Unit,
+    val onResetCamera: () -> Unit,
+    val onRebootCamera: () -> Unit,
     val onStartStream: () -> Unit,
     val onStopStream: () -> Unit,
-    val onProfileChange: (StreamProfile) -> Unit,
+    val onQualityChange: (QualityChoice) -> Unit,
+    val onLatencyChange: (LatencyMode) -> Unit,
     val onPictureChange: (PictureSettings) -> Unit,
     val onPresetSelect: (PicturePreset) -> Unit,
     val onResetAll: () -> Unit,
+    val onConnectRemote: () -> Unit,
+    val onDisconnectRemote: () -> Unit,
+    val onUseMobileDataChange: (Boolean) -> Unit,
 )
+
+private val Tabs = listOf("Status", "Remote", "Quality", "Picture")
 
 @Composable
 fun CameraPane(state: RemoteCamUiState, actions: CameraActions) {
-    val name = state.selected?.name ?: "Camera"
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val device = state.device
+    val link = state.bleLink
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                name,
-                style = MaterialTheme.typography.titleMedium,
-                color = RcColors.TextPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            QuietButton("Disconnect", actions.onLeave, color = RcColors.TextSecondary)
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(Space.lg)) {
+        DeviceHeader(state, actions.onLeave)
 
-        val known = state.device
-        if (known != null && known.isReachable && state.bleLink != BleLink.Ready && !state.showWifiForm) {
-            StatusSection(known, state.bleLink, state.stream)
-            Notice(
-                if (state.wantsVideo) "Bluetooth is paused while video is live so WiFi runs at full speed."
-                else "Bluetooth is off. Reconnect to change WiFi settings."
-            )
-            StreamSection(state, known, actions)
-            VideoSettings(state, actions)
-            if (!state.wantsVideo) SecondaryButton("Reconnect Bluetooth", actions.onReconnectBle, Modifier.fillMaxWidth())
-            return@Column
-        }
-
-        when (val link = state.bleLink) {
-            BleLink.Disconnected, BleLink.Connecting -> PanelSection("Bluetooth") {
-                InlineProgress("Connecting to $name…")
+        when {
+            device != null && device.isReachable && !state.showWifiForm -> {
+                VideoCard(state, device, actions)
+                SegmentedTabs(Tabs, tab) { tab = it }
+                when (tab) {
+                    0 -> StatusTab(state, device, actions)
+                    1 -> RemoteTab(state, actions)
+                    2 -> QualityTab(state, actions)
+                    else -> PictureTab(state, actions)
+                }
             }
-            is BleLink.Failed -> PanelSection("Bluetooth") {
-                Notice(link.reason, RcColors.Danger)
+            link is BleLink.Failed -> RcCard("Bluetooth") {
+                Notice(link.reason, Tone.Danger)
                 PrimaryButton("Try again", actions.onRetry, Modifier.fillMaxWidth())
             }
-            BleLink.Ready -> {
-                val device = state.device
-                if (device == null) {
-                    PanelSection("Bluetooth") { InlineProgress("Reading camera status…") }
-                } else {
-                    StatusSection(device, state.bleLink, state.stream)
-                    when {
-                        state.showWifiForm -> WifiForm(state, device, actions)
-                        device.wifi == WifiStatus.Connecting -> PanelSection("WiFi") {
-                            InlineProgress("Joining ${device.ssid}…")
-                        }
-                        device.isReachable -> {
-                            StreamSection(state, device, actions)
-                            VideoSettings(state, actions)
-                        }
-                    }
+            link != BleLink.Ready -> RcCard("Bluetooth") {
+                InlineProgress("Connecting to ${state.selected?.name ?: "camera"}…")
+            }
+            device == null -> RcCard("Bluetooth") { InlineProgress("Reading camera status…") }
+            state.showWifiForm -> WifiSetupCard(state, device, actions)
+            device.wifi == WifiStatus.Connecting -> RcCard("WiFi") { InlineProgress("Joining ${device.ssid}…") }
+            else -> RcCard("WiFi") { InlineProgress("Waiting for the camera to come online…") }
+        }
+    }
+}
+
+@Composable
+private fun DeviceHeader(state: RemoteCamUiState, onLeave: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            Text(
+                state.selected?.name ?: "Camera",
+                style = MaterialTheme.typography.titleLarge,
+                color = RcColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val (label, tone) = when (state.bleLink) {
+                BleLink.Ready -> "Bluetooth connected" to Tone.Success
+                BleLink.Connecting -> "Connecting…" to Tone.Warning
+                is BleLink.Failed -> "Bluetooth lost" to Tone.Danger
+                BleLink.Disconnected -> (if (state.wantsVideo) "Bluetooth paused for video" else "Bluetooth off") to Tone.Neutral
+            }
+            StatusChip(label, tone)
+        }
+        QuietButton("Disconnect", onLeave, Tone.Neutral)
+    }
+}
+
+@Composable
+private fun VideoCard(state: RemoteCamUiState, device: DeviceState, actions: CameraActions) {
+    val (label, tone) = streamStatus(state.stream)
+    RcCard("Live video", trailing = { StatusChip(label, tone) }) {
+        Hint(
+            if (state.remoteActive) "Direct over the internet. No server in between."
+            else "Over ${device.ssid}. Keep this phone on the same WiFi."
+        )
+        (state.stream as? StreamStatus.Error)?.let { Notice(it.message, Tone.Danger) }
+        (state.stream as? StreamStatus.Reconnecting)?.let { Notice("Connection dropped. Reconnecting (attempt ${it.attempt})…") }
+        if (!device.hasCamera) {
+            Notice("The camera module isn't responding. The board retries on its own every few seconds; you can also force it.", Tone.Danger)
+            if (state.bleLink == BleLink.Ready) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+                    SecondaryButton("Retry camera", actions.onResetCamera, Modifier.weight(1f))
+                    SecondaryButton("Restart board", actions.onRebootCamera, Modifier.weight(1f))
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun VideoSettings(state: RemoteCamUiState, actions: CameraActions) {
-    VideoSettingsSection(
-        profile = state.profile,
-        preset = state.picturePreset,
-        picture = state.picture,
-        onProfileChange = actions.onProfileChange,
-        onPresetSelect = actions.onPresetSelect,
-        onPictureChange = actions.onPictureChange,
-        onResetAll = actions.onResetAll,
-    )
-}
-
-@Composable
-private fun StatusSection(device: DeviceState, link: BleLink, stream: StreamStatus) {
-    val bleReady = link == BleLink.Ready
-    PanelSection("Status") {
-        InfoRow("Bluetooth", if (bleReady) "Connected" else "Disconnected", if (bleReady) RcColors.Success else RcColors.Warning)
-        InfoRow("WiFi", wifiLabel(device), wifiColor(device.wifi))
-        InfoRow("Camera", if (device.hasCamera) device.camera else "Not detected", if (device.hasCamera) RcColors.Success else RcColors.Danger)
-        InfoRow("Video", streamLabel(stream), streamColor(stream))
-    }
-}
-
-@Composable
-private fun WifiForm(state: RemoteCamUiState, device: DeviceState, actions: CameraActions) {
-    PanelSection("Connect camera to WiFi") {
-        if (device.wifi == WifiStatus.Failed) {
-            Notice("Couldn't join ${device.ssid}. Check the password and that it is a 2.4 GHz network.", RcColors.Danger)
-        }
-
-        val phone = state.phoneWifi
-        if (phone != null && phone.ssid != state.ssid) {
-            QuietButton("Use ${phone.ssid}", actions.onUsePhoneWifi)
-        }
-        if (phone != null && phone.ssid == state.ssid && phone.is5Ghz) {
-            Notice("Your phone is on 5 GHz. The ESP32 only supports 2.4 GHz networks.")
-        }
-
-        RcTextField(state.ssid, actions.onSsidChange, "WiFi name (SSID)", enabled = !state.sendingWifi)
-        RcTextField(state.password, actions.onPasswordChange, "Password", isPassword = true, enabled = !state.sendingWifi)
-
-        Text(
-            "Android doesn't let apps read saved WiFi passwords, so type it once. The camera saves it for future power cuts.",
-            style = MaterialTheme.typography.bodySmall,
-            color = RcColors.TextMuted,
-        )
-
-        state.notice?.let { Notice(it, RcColors.Danger) }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (state.editingWifi && device.isReachable) {
-                SecondaryButton("Cancel", actions.onCancelEditWifi, Modifier.weight(1f))
-            }
-            PrimaryButton(
-                text = "Send to camera",
-                onClick = actions.onSendWifi,
-                enabled = state.canSendWifi,
-                loading = state.sendingWifi,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun StreamSection(state: RemoteCamUiState, device: DeviceState, actions: CameraActions) {
-    PanelSection("Live video") {
-        Text(
-            "Keep this phone on ${device.ssid} to watch. Video goes straight from the camera to this phone.",
-            style = MaterialTheme.typography.bodySmall,
-            color = RcColors.TextSecondary,
-        )
-
-        (state.stream as? StreamStatus.Error)?.let { Notice(it.message, RcColors.Danger) }
-        (state.stream as? StreamStatus.Reconnecting)?.let { Notice("Connection dropped (${it.reason}). Reconnecting…") }
-        if (!device.hasCamera) Notice("The camera module wasn't detected. See the firmware README.", RcColors.Danger)
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
             PrimaryButton(
                 text = "Start video",
                 onClick = actions.onStartStream,
@@ -192,49 +150,21 @@ private fun StreamSection(state: RemoteCamUiState, device: DeviceState, actions:
                 modifier = Modifier.weight(1f),
             )
             PrimaryButton(
-                text = "Stop video",
+                text = "Stop",
                 onClick = actions.onStopStream,
                 enabled = state.wantsVideo,
                 danger = true,
                 modifier = Modifier.weight(1f),
             )
         }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            QuietButton("Change WiFi", actions.onEditWifi)
-            QuietButton("Forget WiFi", actions.onForgetWifi, color = RcColors.Danger)
-        }
     }
 }
 
-private fun wifiLabel(device: DeviceState) = when (device.wifi) {
-    WifiStatus.Connected -> "${device.ssid} · ${device.ip}"
-    WifiStatus.Connecting -> "Joining…"
-    WifiStatus.Failed -> "Failed"
-    WifiStatus.Idle -> "Not set up"
-}
-
-private fun wifiColor(status: WifiStatus) = when (status) {
-    WifiStatus.Connected -> RcColors.Success
-    WifiStatus.Connecting -> RcColors.Warning
-    WifiStatus.Failed -> RcColors.Danger
-    WifiStatus.Idle -> RcColors.TextMuted
-}
-
-private fun streamLabel(stream: StreamStatus) = when (stream) {
-    is StreamStatus.Streaming -> "Live"
-    is StreamStatus.Reconnecting -> "Reconnecting (${stream.attempt})…"
-    is StreamStatus.Ready -> "Connected"
-    StreamStatus.Connecting -> "Connecting…"
-    is StreamStatus.Error -> "Error"
-    StreamStatus.Idle -> "Off"
-}
-
-private fun streamColor(stream: StreamStatus) = when (stream) {
-    is StreamStatus.Streaming -> RcColors.Live
-    is StreamStatus.Reconnecting -> RcColors.Warning
-    is StreamStatus.Ready -> RcColors.Success
-    StreamStatus.Connecting -> RcColors.Warning
-    is StreamStatus.Error -> RcColors.Danger
-    StreamStatus.Idle -> RcColors.TextMuted
+internal fun streamStatus(stream: StreamStatus): Pair<String, Tone> = when (stream) {
+    is StreamStatus.Streaming -> "Live" to Tone.Live
+    is StreamStatus.Reconnecting -> "Reconnecting" to Tone.Warning
+    is StreamStatus.Ready -> "Ready" to Tone.Success
+    StreamStatus.Connecting -> "Connecting" to Tone.Warning
+    is StreamStatus.Error -> "Error" to Tone.Danger
+    StreamStatus.Idle -> "Off" to Tone.Neutral
 }
