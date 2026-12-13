@@ -49,7 +49,7 @@ data class RemoteCamUiState(
     val phoneEndpoint: PublicEndpoint? = null,
     val remotePhase: String = "",
     val remoteActive: Boolean = false,
-    val useMobileData: Boolean = true,
+    val useMobileData: Boolean = false,
     val cameras: List<SavedCamera> = emptyList(),
     val activeCamera: SavedCamera? = null,
     val remoteOnly: Boolean = false,
@@ -77,8 +77,15 @@ data class RemoteCamUiState(
     val bleReady: Boolean
         get() = bleLink == BleLink.Ready
 
+    // Frames or a welcome on the direct link prove the camera is on, whatever the broker's flag says.
+    val cameraLive: Boolean
+        get() = remoteActive && (stream is StreamStatus.Streaming || stream is StreamStatus.Ready)
+
+    val cameraReachable: Boolean?
+        get() = if (cameraLive) true else cameraOnline
+
     val internetReady: Boolean
-        get() = activeCamera != null && cloudLink == CloudLink.Online && cameraOnline == true
+        get() = activeCamera != null && cloudLink == CloudLink.Online && cameraReachable == true
 
     val canSendCommands: Boolean
         get() = bleReady || internetReady
@@ -104,7 +111,7 @@ data class RemoteCamUiState(
             activeCamera == null -> "This camera isn't saved for remote access yet. Pair it over Bluetooth first."
             cloudLink is CloudLink.Failed -> cloudLink.reason
             cloudLink != CloudLink.Online -> "Still connecting to the signaling broker. Try again in a moment."
-            cameraOnline == false -> "The camera is offline."
+            cameraReachable == false -> "The camera is offline."
             else -> "Waiting for the camera to report in through the broker."
         }
 

@@ -64,6 +64,7 @@ data class CameraActions(
     val onSaveForRemote: () -> Unit,
     val onResetRemoteAccess: () -> Unit,
     val onSignalViaChange: (SignalVia) -> Unit,
+    val onContinueRemote: () -> Unit,
 )
 
 private val Tabs = listOf("Status", "Remote", "Quality", "Picture")
@@ -78,7 +79,7 @@ fun CameraPane(state: RemoteCamUiState, actions: CameraActions) {
         DeviceHeader(state, actions.onLeave)
 
         when {
-            state.remoteOnly && state.cameraOnline == false -> RcCard("Camera") {
+            state.remoteOnly && state.cameraReachable == false -> RcCard("Camera") {
                 Notice("${state.selected?.name ?: "The camera"} is offline. Check that it has power and WiFi.", Tone.Danger)
                 Hint("It reconnects to the internet on its own; this updates as soon as it's back.", RcColors.TextMuted)
             }
@@ -95,7 +96,13 @@ fun CameraPane(state: RemoteCamUiState, actions: CameraActions) {
             state.remoteOnly -> RemoteOnlyProgress(state, actions)
             link is BleLink.Failed -> RcCard("Bluetooth") {
                 Notice(link.reason, Tone.Danger)
-                PrimaryButton("Try again", actions.onRetry, Modifier.fillMaxWidth())
+                if (state.activeCamera != null) {
+                    Hint("This camera is saved, so you can keep going without Bluetooth.")
+                    PrimaryButton("Continue over the internet", actions.onContinueRemote, Modifier.fillMaxWidth())
+                    SecondaryButton("Try Bluetooth again", actions.onRetry, Modifier.fillMaxWidth())
+                } else {
+                    PrimaryButton("Try again", actions.onRetry, Modifier.fillMaxWidth())
+                }
             }
             link != BleLink.Ready -> RcCard("Bluetooth") {
                 InlineProgress("Connecting to ${state.selected?.name ?: "camera"}…")
@@ -141,10 +148,11 @@ private fun DeviceHeader(state: RemoteCamUiState, onLeave: () -> Unit) {
 }
 
 private fun cloudChip(state: RemoteCamUiState): Pair<String, Tone> = when {
+    state.cameraLive -> "Live, direct link" to Tone.Success
     state.cloudLink is CloudLink.Failed -> "Internet link failed" to Tone.Danger
     state.cloudLink != CloudLink.Online -> "Reaching broker…" to Tone.Warning
-    state.cameraOnline == true -> "Over the internet" to Tone.Info
-    state.cameraOnline == false -> "Camera offline" to Tone.Danger
+    state.cameraReachable == true -> "Over the internet" to Tone.Info
+    state.cameraReachable == false -> "Camera offline" to Tone.Danger
     else -> "Reaching camera…" to Tone.Warning
 }
 

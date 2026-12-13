@@ -94,7 +94,7 @@ phone                                   esp32
 
 - `start` may include `"udp": <port>`, the phone's local UDP port. Frames are then sent over UDP to the phone's IP on that port, and `started` answers with `"transport":"udp"`. Without `udp`, frames use TCP FRAME packets and `"transport":"tcp"`.
 - If no complete UDP frame arrives within 3 s of `started`, the phone sends `start` again without `udp` to fall back to TCP.
-- `start` fields are all optional. `res` is one of `qvga` (320×240), `hvga` (480×320), `vga` (640×480), `svga` (800×600), `hd` (1280×720) or `fhd` (1920×1080); the default is `vga`. `fec` is the FEC group size (0 = off). `fps` is 1–30 (default 15). `q` is JPEG quality 10–40, where lower is better quality (default 15).
+- `start` fields are all optional. `res` is one of `qqvga` (160×120), `hqvga` (240×176), `qvga` (320×240), `hvga` (480×320), `vga` (640×480), `svga` (800×600), `hd` (1280×720) or `fhd` (1920×1080); the default is `vga`. `fec` is the FEC group size (0 = off). `fps` is 1–30 (default 15). `q` is JPEG quality 10–40, where lower is better quality (default 15).
 - `report` is the camera's sender report: frames actually sent per second, average send time per frame (ms), and the target frame interval (ms). The phone's Auto quality compares it with what arrived, to tell network loss from a slow sensor.
 - The ESP32 closes the socket if nothing arrives for 10 s.
 - `bye`, or a clean socket close, is an explicit end: the ESP32 turns Bluetooth back on immediately. After a send failure it keeps fast-WiFi mode for 20 s so the phone can reconnect.

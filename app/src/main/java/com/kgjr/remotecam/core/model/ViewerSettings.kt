@@ -7,6 +7,10 @@ data class QualityLevel(val label: String, val settings: StreamSettings)
 object QualityLadder {
     // Ordered low → high. Auto walks these steps; neighbouring steps differ in JPEG quality or fps before resolution.
     val steps = listOf(
+        QualityLevel("120p", StreamSettings(resolution = "qqvga", fps = 12, quality = 20)),
+        QualityLevel("120p", StreamSettings(resolution = "qqvga", fps = 15, quality = 14)),
+        QualityLevel("180p", StreamSettings(resolution = "hqvga", fps = 15, quality = 18)),
+        QualityLevel("180p", StreamSettings(resolution = "hqvga", fps = 20, quality = 12)),
         QualityLevel("240p", StreamSettings(resolution = "qvga", fps = 15, quality = 20)),
         QualityLevel("240p", StreamSettings(resolution = "qvga", fps = 20, quality = 12)),
         QualityLevel("320p", StreamSettings(resolution = "hvga", fps = 20, quality = 15)),
@@ -18,16 +22,18 @@ object QualityLadder {
 
     val fullHd = QualityLevel("1080p", StreamSettings(resolution = "fhd", fps = 5, quality = 18))
 
-    const val AUTO_START_STEP = 3
+    const val AUTO_START_STEP = 7
 }
 
 enum class QualityChoice(val label: String, val hint: String, private val step: Int?) {
     Auto("Auto", "Adapts to the link", null),
-    P240("240p", "Fastest", 1),
-    P320("320p", "Light", 2),
-    P480("480p", "Balanced", 4),
-    P600("600p", "Sharper", 5),
-    P720("720p", "HD, ~12 fps", 6),
+    P120("120p", "Weakest links", 1),
+    P180("180p", "Very light", 3),
+    P240("240p", "Fastest", 5),
+    P320("320p", "Light", 6),
+    P480("480p", "Balanced", 8),
+    P600("600p", "Sharper", 9),
+    P720("720p", "HD, ~12 fps", 10),
     P1080("1080p", "Full HD, ~5 fps", null);
 
     val isAuto: Boolean get() = this == Auto

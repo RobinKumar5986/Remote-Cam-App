@@ -152,7 +152,7 @@ private fun placeholderText(state: RemoteCamUiState): Pair<String, String> {
         stream is StreamStatus.Reconnecting -> "Reconnecting" to "The video link dropped. Trying again…"
         stream is StreamStatus.Streaming -> "Waiting for frames" to "The first image is on its way."
         state.videoNote != null -> "Video stopped" to "${state.videoNote} Press Start video to watch again."
-        state.remoteOnly && state.cameraOnline == false -> "Camera offline" to "It will show up here as soon as it's back online."
+        state.remoteOnly && state.cameraReachable == false -> "Camera offline" to "It will show up here as soon as it's back online."
         state.canShowCamera -> "Camera ready" to "Press Start video to watch."
         state.remoteOnly -> "Reaching the camera" to "Connecting through the internet broker."
         state.bleLink != BleLink.Ready -> "Connecting" to "Talking to the camera over Bluetooth."

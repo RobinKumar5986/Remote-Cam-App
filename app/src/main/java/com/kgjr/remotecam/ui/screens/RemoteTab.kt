@@ -154,8 +154,12 @@ private fun NetworkCard(state: RemoteCamUiState, actions: CameraActions) {
     RcCard("Network") {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Use mobile data", style = MaterialTheme.typography.bodyMedium, color = RcColors.TextPrimary)
-                Hint("Tests the link exactly as if you were away from home.", RcColors.TextMuted)
+                Text("Prefer mobile data", style = MaterialTheme.typography.bodyMedium, color = RcColors.TextPrimary)
+                Hint(
+                    if (state.useMobileData) "Uses mobile data to test as if you were away from home. Falls back to WiFi if there's none."
+                    else "Uses whatever internet this phone has right now, WiFi or mobile data.",
+                    RcColors.TextMuted,
+                )
             }
             Switch(
                 checked = state.useMobileData,
@@ -177,14 +181,14 @@ private fun brokerLabel(state: RemoteCamUiState): String = when {
     state.activeCamera == null -> "Camera not saved"
     state.cloudLink is CloudLink.Failed -> "Failed"
     state.cloudLink != CloudLink.Online -> "Connecting…"
-    state.cameraOnline == true -> "Camera online"
-    state.cameraOnline == false -> "Camera offline"
+    state.cameraReachable == true -> "Camera online"
+    state.cameraReachable == false -> "Camera offline"
     else -> "Waiting for camera"
 }
 
 private fun brokerTone(state: RemoteCamUiState): Tone = when {
     state.activeCamera == null -> Tone.Neutral
-    state.cloudLink is CloudLink.Failed || state.cameraOnline == false -> Tone.Danger
+    state.cloudLink is CloudLink.Failed || state.cameraReachable == false -> Tone.Danger
     else -> Tone.Warning
 }
 

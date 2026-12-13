@@ -97,6 +97,7 @@ private fun cameraActions(viewModel: RemoteCamViewModel) = CameraActions(
     onSaveForRemote = viewModel::saveForRemote,
     onResetRemoteAccess = viewModel::resetRemoteAccess,
     onSignalViaChange = viewModel::setSignalVia,
+    onContinueRemote = viewModel::continueOverInternet,
 )
 
 @Composable

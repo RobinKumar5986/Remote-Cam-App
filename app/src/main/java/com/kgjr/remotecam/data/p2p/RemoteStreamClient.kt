@@ -78,15 +78,16 @@ class RemoteStreamClient(context: Context) {
         close("new remote session")
         _status.value = StreamStatus.Connecting
         val s = DatagramSocket(0).apply { receiveBufferSize = UDP_RECEIVE_BUFFER }
+        var network = "this phone's internet"
         if (useMobileData) {
             _phase.value = "Switching to mobile data…"
-            val network = cellular.acquire()
-            if (network == null) {
-                s.close()
-                fail("Mobile data isn't available. Turn it on, or test without the mobile-data option.")
-                return@withContext null
+            val cellularNetwork = cellular.acquire()
+            if (cellularNetwork != null && runCatching { cellularNetwork.bindSocket(s) }.isSuccess) {
+                network = "mobile data"
+            } else {
+                cellular.release()
+                Log.d(TAG, "mobile data unavailable, using the default network")
             }
-            network.bindSocket(s)
         }
         socket = s
 
@@ -97,7 +98,7 @@ class RemoteStreamClient(context: Context) {
             return@withContext null
         }
         _localEndpoint.value = endpoint
-        _phase.value = "Phone is $endpoint (${endpoint.nat} NAT)"
+        _phase.value = "Phone is $endpoint (${endpoint.nat} NAT) over $network"
         Log.d(TAG, "local public endpoint $endpoint, nat ${endpoint.nat}, mobile=$useMobileData")
         endpoint
     }

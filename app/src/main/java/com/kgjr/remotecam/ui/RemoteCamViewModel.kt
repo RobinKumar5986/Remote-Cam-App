@@ -106,7 +106,14 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { remote.localEndpoint.collect { ep -> _ui.update { it.copy(phoneEndpoint = ep) } } }
         viewModelScope.launch { cloud.link.collect { link -> _ui.update { it.copy(cloudLink = link) } } }
         viewModelScope.launch { cloud.cameraOnline.collect { online -> _ui.update { it.copy(cameraOnline = online) } } }
-        viewModelScope.launch { cloud.deviceState.collect { if (_ui.value.bleLink != BleLink.Ready) onDeviceState(it) } }
+        viewModelScope.launch {
+            cloud.deviceState.collect { cloudState ->
+                if (cloudState == null || _ui.value.bleLink == BleLink.Ready) return@collect
+                // The broker copy has no LAN token; keep the one Bluetooth gave us so local video keeps working.
+                val localToken = _ui.value.device?.token.orEmpty()
+                onDeviceState(if (cloudState.token.isBlank()) cloudState.copy(token = localToken) else cloudState)
+            }
+        }
         viewModelScope.launch {
             cloud.p2pInfo.collect { info ->
                 if (info != null && _ui.value.bleLink != BleLink.Ready) _ui.update { it.copy(cameraP2p = info) }
@@ -198,6 +205,10 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         cloud.watch(camera)
+    }
+
+    fun continueOverInternet() {
+        _ui.value.activeCamera?.let(::openCamera)
     }
 
     fun forgetCamera(camera: SavedCamera) {

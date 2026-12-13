@@ -178,6 +178,9 @@ class CloudSignaling {
                 "state" -> DeviceState.parse(payload)?.let { _deviceState.value = it }
                 "p2p" -> P2pInfo.parse(payload)?.let { _p2pInfo.value = it }
             }
+            // A fresh (non-retained) state or address can only come from a camera that is connected right now,
+            // so it overrides a stale "offline" Last Will the broker may still be holding.
+            if (!message.isRetained && topic.substringAfterLast('/') != "online") _cameraOnline.value = true
         }
 
         override fun deliveryComplete(token: IMqttDeliveryToken?) = Unit

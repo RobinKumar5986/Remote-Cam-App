@@ -15,7 +15,7 @@ class CellularNetwork(context: Context) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private var callback: ConnectivityManager.NetworkCallback? = null
 
-    suspend fun acquire(timeoutMs: Long = 6_000): Network? {
+    suspend fun acquire(timeoutMs: Long = 3_000): Network? {
         release()
         val manager = connectivity ?: return null
         val result = CompletableDeferred<Network>()

@@ -68,13 +68,17 @@ AI_CONTEXT.md                     orientation for AI assistants
 
 | Step | Resolution | JPEG q | fps |
 |------|-----------|--------|-----|
-| 0 | 240p (320×240) | 20 | 15 |
-| 1 | 240p | 12 | 20 |
-| 2 | 320p (480×320) | 15 | 20 |
-| 3 | 480p (640×480) | 22 | 20 ← start |
-| 4 | 480p | 14 | 20 |
-| 5 | 600p (800×600) | 16 | 15 |
-| 6 | 720p (1280×720) | 16 | 12 |
+| 0 | 120p (160×120) | 20 | 12 |
+| 1 | 120p | 14 | 15 |
+| 2 | 180p (240×176) | 18 | 15 |
+| 3 | 180p | 12 | 20 |
+| 4 | 240p (320×240) | 20 | 15 |
+| 5 | 240p | 12 | 20 |
+| 6 | 320p (480×320) | 15 | 20 |
+| 7 | 480p (640×480) | 22 | 20 ← start |
+| 8 | 480p | 14 | 20 |
+| 9 | 600p (800×600) | 16 | 15 |
+| 10 | 720p (1280×720) | 16 | 12 |
 
 - **Down fast:** 2 bad seconds (loss > 6 %, jitter > 250 ms, or fps collapsing).
 - **Up slowly:** 8 healthy seconds, and never within 15 s of a step down.
@@ -82,7 +86,7 @@ AI_CONTEXT.md                     orientation for AI assistants
 - Resolution changes restart the camera driver, so Auto allows at most one every 10 s.
 - **FEC** (one parity packet per 5) switches on as soon as loss appears and off after 30 s without loss.
 
-The fixed choices are 240p, 320p, 480p, 600p and 720p. **1080p** is manual only: the OV3660 manages only about 5 fps at Full HD.
+The fixed choices are 120p, 180p, 240p, 320p, 480p, 600p and 720p. 120p and 180p are for weak links (slow mobile data, crowded WiFi). **1080p** is manual only: the OV3660 manages only about 5 fps at Full HD.
 
 ### Latency: the jitter buffer
 
