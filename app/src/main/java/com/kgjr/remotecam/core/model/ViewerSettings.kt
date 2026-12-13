@@ -23,6 +23,8 @@ object QualityLadder {
     val fullHd = QualityLevel("1080p", StreamSettings(resolution = "fhd", fps = 5, quality = 18))
 
     const val AUTO_START_STEP = 7
+    const val REMOTE_START_STEP = 5
+    const val REMOTE_MAX_STEP = 7
 }
 
 enum class QualityChoice(val label: String, val hint: String, private val step: Int?) {

@@ -43,8 +43,9 @@ object RemoteCamProtocol {
 
         fun refresh(): String = JSONObject().put("op", "refresh").toString()
 
-        fun p2p(ip: String, port: Int): String =
-            JSONObject().put("op", "p2p").put("ip", ip).put("port", port).toString()
+        fun p2p(ip: String, port: Int, replaces: String? = null): String =
+            JSONObject().put("op", "p2p").put("ip", ip).put("port", port)
+                .apply { if (!replaces.isNullOrBlank()) put("replaces", replaces) }.toString()
 
         fun p2pStop(): String = JSONObject().put("op", "p2p_stop").toString()
 

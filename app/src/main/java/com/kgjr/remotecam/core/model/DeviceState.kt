@@ -53,7 +53,7 @@ data class DeviceState(
     }
 }
 
-data class P2pInfo(val publicEndpoint: String, val nat: String, val state: String) {
+data class P2pInfo(val publicEndpoint: String, val nat: String, val state: String, val sessionId: String = "") {
     val host: String get() = publicEndpoint.substringBeforeLast(':', "")
     val port: Int get() = publicEndpoint.substringAfterLast(':', "").toIntOrNull() ?: 0
     val isKnown: Boolean get() = host.isNotBlank() && port > 0
@@ -61,7 +61,7 @@ data class P2pInfo(val publicEndpoint: String, val nat: String, val state: Strin
     companion object {
         fun parse(json: String): P2pInfo? = runCatching {
             val o = JSONObject(json)
-            P2pInfo(o.optString("pub"), o.optString("nat", "unknown"), o.optString("p2p", "idle"))
+            P2pInfo(o.optString("pub"), o.optString("nat", "unknown"), o.optString("p2p", "idle"), o.optString("sid"))
         }.getOrNull()
     }
 }

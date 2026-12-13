@@ -339,7 +339,7 @@ class StreamClient {
 
     private fun errorText(code: String): String = when (code) {
         "auth" -> "Camera rejected the session. Reconnect over Bluetooth to refresh it."
-        "busy" -> "Another phone is already viewing this camera."
+        "busy" -> "Someone else is watching this camera right now. You can watch when they stop."
         "camera" -> "The camera module is not responding."
         else -> "The camera sent an unexpected error ($code)."
     }

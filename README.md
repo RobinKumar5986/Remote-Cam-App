@@ -191,4 +191,4 @@ If the camera module stops responding (State shows "Camera not detected"), the b
 | Couldn't join *network*                  | Wrong password or a 5 GHz network. The ESP32 supports 2.4 GHz only |
 | Can't reach the camera                   | Phone not on the same WiFi, or the router has client isolation (common on shared/PG WiFi). Test with the phone's hotspot |
 | Camera rejected the session              | The camera rebooted. Tap Disconnect and reconnect          |
-| Another phone is already viewing         | Only one viewer at a time in stage 1                       |
+| "Camera in use"                          | One viewer at a time; someone else is watching. Wait until they stop |

@@ -171,6 +171,7 @@ private fun VideoCard(state: RemoteCamUiState, device: DeviceState, actions: Cam
             if (state.remoteActive || state.remoteOnly) "Direct over the internet. No server in between."
             else "Over ${device.ssid}. Keep this phone on the same WiFi."
         )
+        if (state.cameraInUse) Notice("Someone else is watching this camera right now. You can watch when they stop.")
         (state.stream as? StreamStatus.Error)?.let { Notice(it.message, Tone.Danger) }
         (state.stream as? StreamStatus.Reconnecting)?.let { Notice("Connection dropped. Reconnecting (attempt ${it.attempt})…") }
         if (!device.hasCamera) {
@@ -187,7 +188,7 @@ private fun VideoCard(state: RemoteCamUiState, device: DeviceState, actions: Cam
             PrimaryButton(
                 text = "Start video",
                 onClick = actions.onStartStream,
-                enabled = !state.wantsVideo && device.hasCamera,
+                enabled = !state.wantsVideo && device.hasCamera && !state.cameraInUse,
                 loading = state.isStreamBusy,
                 modifier = Modifier.weight(1f),
             )

@@ -27,6 +27,8 @@ class AdaptiveQuality {
         private set
 
     private var step = QualityLadder.AUTO_START_STEP
+    private var startStep = QualityLadder.AUTO_START_STEP
+    private var ceiling = QualityLadder.steps.lastIndex
     private var badSeconds = 0
     private var goodSeconds = 0
     private var cleanSeconds = 0
@@ -39,7 +41,7 @@ class AdaptiveQuality {
 
     fun useAuto() {
         auto = true
-        step = QualityLadder.AUTO_START_STEP
+        step = startStep
         level = QualityLadder.steps[step]
         resetCounters(System.currentTimeMillis())
     }
@@ -48,6 +50,15 @@ class AdaptiveQuality {
         auto = false
         level = fixed
         resetCounters(System.currentTimeMillis())
+    }
+
+    // Over the internet the home upload, not WiFi, is the limit: start low, climb carefully, and stop at 480p.
+    fun useRemoteProfile(remote: Boolean) {
+        startStep = if (remote) QualityLadder.REMOTE_START_STEP else QualityLadder.AUTO_START_STEP
+        ceiling = if (remote) QualityLadder.REMOTE_MAX_STEP else QualityLadder.steps.lastIndex
+        if (!auto) return
+        step = startStep
+        level = QualityLadder.steps[step]
     }
 
     fun onStreamStarted(now: Long = System.currentTimeMillis()) = resetCounters(now)
@@ -67,7 +78,7 @@ class AdaptiveQuality {
 
             val target = when {
                 badSeconds >= DOWN_AFTER_S && step > 0 -> step - 1
-                goodSeconds >= UP_AFTER_S && now >= holdUpUntil && step < QualityLadder.steps.lastIndex -> step + 1
+                goodSeconds >= UP_AFTER_S && now >= holdUpUntil && step < ceiling -> step + 1
                 else -> step
             }
 
@@ -77,7 +88,7 @@ class AdaptiveQuality {
                     TAG,
                     "${if (down) "down" else "up"}: ${QualityLadder.steps[step].label} → ${QualityLadder.steps[target].label} " +
                         "(loss ${"%.1f".format(stats.lossPercent)}%, got ${"%.1f".format(stats.receivedFps)}/" +
-                        "${"%.1f".format(stats.senderFps)} fps, jitter ${stats.jitterMs} ms, " +
+                        "${"%.1f".format(stats.senderFps)} fps, jitter ${stats.jitterMs} ms, queue ${stats.queueMs} ms, " +
                         "send ${stats.senderSendMs}/${stats.senderIntervalMs} ms)"
                 )
                 if (QualityLadder.steps[target].settings.resolution != QualityLadder.steps[step].settings.resolution) {
@@ -108,12 +119,14 @@ class AdaptiveQuality {
         val bad = stats.lossPercent > LOSS_BAD_PERCENT ||
             (sent >= 1f && delivery < DELIVERY_BAD_RATIO) ||
             stats.jitterMs > JITTER_BAD_MS ||
+            stats.queueMs > QUEUE_BAD_MS ||
             senderBusy
         if (bad) return Health.Bad
 
         val good = stats.lossPercent < LOSS_OK_PERCENT &&
             delivery > DELIVERY_GOOD_RATIO &&
             stats.jitterMs < JITTER_OK_MS &&
+            stats.queueMs < QUEUE_OK_MS &&
             stats.senderSendMs < interval * SENDER_RELAXED_RATIO
         return if (good) Health.Good else Health.Neutral
     }
@@ -161,6 +174,8 @@ class AdaptiveQuality {
         const val SENDER_RELAXED_RATIO = 0.5f
         const val JITTER_BAD_MS = 250L
         const val JITTER_OK_MS = 120L
+        const val QUEUE_BAD_MS = 400L
+        const val QUEUE_OK_MS = 150L
         const val DOWN_AFTER_S = 2
         const val UP_AFTER_S = 8
         const val UP_HOLD_AFTER_DOWN_MS = 15_000L

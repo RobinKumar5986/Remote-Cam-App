@@ -174,7 +174,7 @@ STUN responses arrive on the same socket and are told apart by the magic cookie 
 4. When either side receives a valid PUNCH, it adopts that packet's source address as the peer. The phone then sends `hello` (resent every 1 s until `welcome`), then `start`.
 5. Video chunks flow camera → phone. The phone pings every 3 s. The camera closes the link after 60 s without a heartbeat (§6); the phone gives up after 12 s without any packet.
 
-Only one consumer can use the camera at a time: a LAN stream and a remote stream reject each other with `busy`.
+Only one viewer can use the camera at a time. A LAN stream and a remote stream reject each other with `busy`, and a second local client gets `busy` on connect. While a remote phone is connected, a link request from a different phone is ignored (the app checks the camera's `stream` and `p2p` state first and says the camera is in use). Over the broker, `p2p_stop` only cancels a link that hasn't connected yet; a connected phone ends its session with `bye`.
 
 ## 5. Cloud signaling (MQTT) and pairing
 
@@ -221,6 +221,15 @@ For a cloud-started link, the punch/hello token is `HMAC-SHA256(key, "link|" + n
 1. Phone connects with the saved login and subscribes to `online`, `state`, `p2p`.
 2. Phone runs STUN, then publishes a signed `p2p` command with its public address.
 3. Camera verifies it and punches using the derived token. From there it is §4: `hello`, `start`, video.
+
+### One viewer at a time, and session ownership
+- The camera's P2P info carries `"sid"`: the first 8 hex chars of SHA-256 of the current session's link token. Phones compare it with their own session to tell "my leftover session" from "someone else is watching".
+- A `p2p` command may include `"replaces": "<sid>"`. While a session is live, the camera only accepts a new link from the same token or one naming the live session's `sid`; any other phone is ignored.
+- The phone always says `bye` (3 copies) when it closes or gives up. If it vanishes, the camera frees the slot after the 60 s heartbeat.
+
+### Stall recovery (app)
+- If nothing arrives for 3 s, the app re-sends a punch and `hello` every second to re-open the NAT mapping.
+- After 20 s of silence it closes the link (with `bye`) and shows an error; Start video reconnects cleanly.
 
 ## 6. Heartbeat
 

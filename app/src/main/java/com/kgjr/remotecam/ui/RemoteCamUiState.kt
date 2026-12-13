@@ -58,6 +58,7 @@ data class RemoteCamUiState(
     val cloudLink: CloudLink = CloudLink.Off,
     val cameraOnline: Boolean? = null,
     val videoNote: String? = null,
+    val ownSessionId: String? = null,
 ) {
     val showWifiForm: Boolean
         get() = editingWifi || device?.wifi == WifiStatus.Idle || device?.wifi == WifiStatus.Failed
@@ -83,6 +84,18 @@ data class RemoteCamUiState(
 
     val cameraReachable: Boolean?
         get() = if (cameraLive) true else cameraOnline
+
+    // The camera serves one viewer at a time. If it reports a session that isn't ours, another phone has it.
+    val cameraInUse: Boolean
+        get() {
+            val ours = remoteActive || (stream !is StreamStatus.Idle && stream !is StreamStatus.Error)
+            if (ours) return false
+            val lanBusy = device?.stream == "streaming" || device?.stream == "ready"
+            val p2p = cameraP2p
+            val remoteBusy = (p2p?.state == "connected" || p2p?.state == "streaming") &&
+                !(p2p.sessionId.isNotBlank() && p2p.sessionId == ownSessionId)
+            return lanBusy || remoteBusy
+        }
 
     val internetReady: Boolean
         get() = activeCamera != null && cloudLink == CloudLink.Online && cameraReachable == true

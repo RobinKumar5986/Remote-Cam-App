@@ -30,11 +30,15 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
+import java.security.MessageDigest
 
 /**
- * Remote link over the internet. The phone learns its public address via STUN (optionally over mobile data),
- * the caller exchanges addresses with the camera (BLE now, MQTT later), then both sides punch a UDP hole
- * and run hello/start/stop plus video chunks on that one socket.
+ * Remote link over the internet. The phone learns its public address via STUN, the caller swaps addresses with
+ * the camera (Bluetooth or the broker), then both sides punch a UDP hole and run hello/start/stop plus video
+ * chunks on that one socket.
+ *
+ * Every way out (user close, camera "closed", errors, silence) goes through [teardown], which says goodbye to the
+ * camera and closes the socket, so the camera never keeps streaming to a phone that has given up.
  */
 class RemoteStreamClient(context: Context) {
 
@@ -51,6 +55,11 @@ class RemoteStreamClient(context: Context) {
 
     private val _localEndpoint = MutableStateFlow<PublicEndpoint?>(null)
     val localEndpoint: StateFlow<PublicEndpoint?> = _localEndpoint.asStateFlow()
+
+    // Short fingerprint of this phone's most recent link. The camera publishes the same fingerprint for its
+    // current session, so the app can tell "my own leftover session" from "someone else is watching".
+    private val _sessionId = MutableStateFlow<String?>(null)
+    val sessionId: StateFlow<String?> = _sessionId.asStateFlow()
 
     val frame: StateFlow<Bitmap?> = pipeline.frame
     val stats: StateFlow<LinkStats> = pipeline.stats
@@ -106,6 +115,7 @@ class RemoteStreamClient(context: Context) {
     fun connect(host: String, port: Int, sessionToken: String, startWith: StreamSettings? = null) {
         val s = socket ?: return fail("Prepare the remote link first.")
         token = sessionToken
+        _sessionId.value = sessionIdOf(sessionToken)
         peer = InetSocketAddress(InetAddress.getByName(host), port)
         startWith?.let { settings = it }
         wantStreaming = startWith != null
@@ -119,12 +129,8 @@ class RemoteStreamClient(context: Context) {
 
         session?.cancel()
         session = scope.launch {
-            val reader = launch { receiveLoop(s) }
-            try {
-                driveSession()
-            } finally {
-                reader.cancel()
-            }
+            launch { receiveLoop(s) }
+            driveSession()
         }
     }
 
@@ -141,24 +147,17 @@ class RemoteStreamClient(context: Context) {
     }
 
     fun close(reason: String) {
-        if (socket != null) Log.d(TAG, "close: $reason")
-        if (welcomed) {
-            runBlocking(Dispatchers.IO) { withTimeoutOrNull(BYE_TIMEOUT_MS) { sendControl(RemoteCamProtocol.Tcp.bye()) } }
-        }
-        session?.cancel()
-        session = null
-        runCatching { socket?.close() }
-        socket = null
-        peer = null
-        punched = false
-        welcomed = false
-        streaming = false
-        wantStreaming = false
-        cellular.release()
-        pipeline.clear()
+        teardown(reason)
         _localEndpoint.value = null
         _phase.value = ""
         _status.value = StreamStatus.Idle
+    }
+
+    fun fail(message: String) {
+        Log.w(TAG, "remote failed: $message")
+        teardown(message)
+        _phase.value = message
+        _status.value = StreamStatus.Error(message)
     }
 
     fun release() {
@@ -166,13 +165,47 @@ class RemoteStreamClient(context: Context) {
         scope.cancel()
     }
 
+    private fun teardown(reason: String) {
+        val s = socket
+        val target = peer
+        if (s != null) Log.d(TAG, "teardown: $reason")
+        if (welcomed && s != null && target != null) sayBye(s, target)
+        session?.cancel()
+        session = null
+        runCatching { s?.close() }
+        socket = null
+        peer = null
+        punched = false
+        welcomed = false
+        streaming = false
+        wantStreaming = false
+        cellular.release()
+        assembler.reset()
+        pipeline.clear()
+    }
+
+    // UDP can lose a single packet, so say goodbye a few times. Never blocks the caller for long.
+    private fun sayBye(s: DatagramSocket, target: InetSocketAddress) {
+        val bye = controlBytes(RemoteCamProtocol.Tcp.bye())
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(BYE_TIMEOUT_MS) {
+                repeat(BYE_COPIES) {
+                    runCatching { s.send(DatagramPacket(bye, bye.size, target)) }
+                    delay(BYE_GAP_MS)
+                }
+            }
+        }
+    }
+
     private suspend fun driveSession() {
         val startedAt = System.currentTimeMillis()
         var lastHelloAt = 0L
         var lastPingAt = 0L
         var lastStartAt = 0L
-        while (scope.isActive) {
+        var lastNudgeAt = 0L
+        while (scope.isActive && socket != null) {
             val now = System.currentTimeMillis()
+            val quietFor = now - lastRxAt
             when {
                 !punched -> {
                     sendPunch()
@@ -194,10 +227,18 @@ class RemoteStreamClient(context: Context) {
                         lastStartAt = now
                         sendControl(RemoteCamProtocol.Tcp.start(settings))
                     }
+                    // A short silence is usually a congested router, not a dead link: re-open the hole and
+                    // re-introduce ourselves instead of giving up.
+                    if (quietFor > STALL_MS && now - lastNudgeAt > RESEND_MS) {
+                        lastNudgeAt = now
+                        _phase.value = "Link stalled for ${quietFor / 1000} s, nudging it…"
+                        sendPunch()
+                        sendControl(RemoteCamProtocol.Tcp.hello(token))
+                    }
                 }
             }
-            if (punched && now - lastRxAt > IDLE_TIMEOUT_MS) {
-                fail("The remote link went quiet. The connection was lost.")
+            if (punched && quietFor > IDLE_TIMEOUT_MS) {
+                fail("Nothing arrived from the camera for ${IDLE_TIMEOUT_MS / 1000} s, so the link was closed. Press Start video to reconnect.")
                 return
             }
             delay(TICK_MS)
@@ -208,7 +249,7 @@ class RemoteStreamClient(context: Context) {
         s.soTimeout = 500
         val buffer = ByteArray(2048)
         val packet = DatagramPacket(buffer, buffer.size)
-        while (!s.isClosed) {
+        while (!s.isClosed && socket === s) {
             try {
                 packet.length = buffer.size
                 s.receive(packet)
@@ -217,6 +258,7 @@ class RemoteStreamClient(context: Context) {
             } catch (e: Exception) {
                 return
             }
+            if (socket !== s) return
             handlePacket(buffer, packet.length, packet.address, packet.port)
         }
     }
@@ -246,9 +288,10 @@ class RemoteStreamClient(context: Context) {
                 if (message.optString("t") !in QUIET_MESSAGES) Log.d(TAG, "control <- $message")
                 handleControl(message)
             }
-            RemoteCamProtocol.PACKET_UDP_CHUNK -> {
+            RemoteCamProtocol.PACKET_UDP_CHUNK, RemoteCamProtocol.PACKET_UDP_PARITY -> {
                 if (!fromPeer(address, port)) return
                 lastRxAt = System.currentTimeMillis()
+                if (!wantStreaming) return
                 assembler.accept(data, length)?.let {
                     pipeline.submit(it.jpeg, 0, it.jpeg.size, it.captureMs, assembler.takeDropped(), it.recoveredChunks)
                 }
@@ -272,6 +315,7 @@ class RemoteStreamClient(context: Context) {
                 _status.value = StreamStatus.Streaming(
                     message.optString("res", settings.resolution), message.optInt("fps", settings.fps), "p2p"
                 )
+                _phase.value = "Connected directly over the internet"
             }
             "stopped" -> {
                 streaming = false
@@ -279,7 +323,7 @@ class RemoteStreamClient(context: Context) {
                 _status.value = StreamStatus.Ready(lastCamera)
             }
             "closed" -> {
-                session?.cancel()
+                welcomed = false
                 fail(RemoteCamProtocol.closedReason(message))
             }
             "report" -> pipeline.onSenderReport(
@@ -289,8 +333,8 @@ class RemoteStreamClient(context: Context) {
                 val code = message.optString("code")
                 Log.w(TAG, "camera error: $code")
                 when (code) {
-                    "auth" -> fail("Camera rejected the session token. Reconnect over Bluetooth.")
-                    "busy" -> fail("The camera is already streaming to another phone.")
+                    "auth" -> fail("Camera rejected the session. Start video again to reconnect.")
+                    "busy" -> fail("Someone else is watching this camera right now. You can watch when they stop.")
                 }
             }
         }
@@ -302,14 +346,13 @@ class RemoteStreamClient(context: Context) {
     }
 
     private fun sendPunch() {
-        val bytes = byteArrayOf(RemoteCamProtocol.PACKET_PUNCH.toByte()) + token.toByteArray(Charsets.US_ASCII)
-        sendRaw(bytes)
+        sendRaw(byteArrayOf(RemoteCamProtocol.PACKET_PUNCH.toByte()) + token.toByteArray(Charsets.US_ASCII))
     }
 
-    private fun sendControl(message: JSONObject) {
-        val json = message.toString().toByteArray(Charsets.UTF_8)
-        sendRaw(byteArrayOf(RemoteCamProtocol.PACKET_CONTROL.toByte()) + json)
-    }
+    private fun sendControl(message: JSONObject) = sendRaw(controlBytes(message))
+
+    private fun controlBytes(message: JSONObject): ByteArray =
+        byteArrayOf(RemoteCamProtocol.PACKET_CONTROL.toByte()) + message.toString().toByteArray(Charsets.UTF_8)
 
     private fun sendRaw(bytes: ByteArray) {
         val s = socket ?: return
@@ -318,22 +361,21 @@ class RemoteStreamClient(context: Context) {
             .onFailure { Log.w(TAG, "send failed: ${it.message}") }
     }
 
-    fun fail(message: String) {
-        Log.w(TAG, "remote failed: $message")
-        _phase.value = message
-        _status.value = StreamStatus.Error(message)
-        streaming = false
-        pipeline.clear()
-    }
+    companion object {
+        private val QUIET_MESSAGES = setOf("pong", "report")
+        private const val TAG = "RemoteCam/P2P"
+        private const val UDP_RECEIVE_BUFFER = 1024 * 1024
+        private const val TICK_MS = 200L
+        private const val RESEND_MS = 1_000L
+        private const val PUNCH_TIMEOUT_MS = 30_000L
+        private const val STALL_MS = 3_000L
+        private const val IDLE_TIMEOUT_MS = 20_000L
+        private const val BYE_TIMEOUT_MS = 250L
+        private const val BYE_COPIES = 3
+        private const val BYE_GAP_MS = 30L
 
-    private companion object {
-        val QUIET_MESSAGES = setOf("pong", "report")
-        const val TAG = "RemoteCam/P2P"
-        const val UDP_RECEIVE_BUFFER = 1024 * 1024
-        const val TICK_MS = 200L
-        const val RESEND_MS = 1_000L
-        const val PUNCH_TIMEOUT_MS = 30_000L
-        const val IDLE_TIMEOUT_MS = 12_000L
-        const val BYE_TIMEOUT_MS = 200L
+        fun sessionIdOf(token: String): String =
+            MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }.take(8)
     }
 }

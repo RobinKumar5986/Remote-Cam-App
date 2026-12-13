@@ -32,6 +32,7 @@ data class LinkStats(
     val senderFps: Float = 0f,
     val senderSendMs: Int = 0,
     val senderIntervalMs: Int = 0,
+    val queueMs: Long = 0,
 )
 
 /**
@@ -86,6 +87,9 @@ class VideoPipeline(private val tag: String) {
     private var bytes = 0L
     private var decodeMs = 0L
     private var windowStart = System.currentTimeMillis()
+    private var queueSum = 0L
+    private var queueCount = 0
+    private val longTransits = ArrayDeque<LongArray>()
 
     fun start(scope: CoroutineScope, transport: () -> String) {
         if (job?.isActive == true) return
@@ -121,6 +125,8 @@ class VideoPipeline(private val tag: String) {
             queue.clear()
             transits.clear()
             delays.clear()
+            longTransits.clear()
+            queueSum = 0; queueCount = 0
             baseTransit = Long.MIN_VALUE
             targetDelay = latency.minBufferMs
             senderFps = 0f
@@ -137,6 +143,7 @@ class VideoPipeline(private val tag: String) {
         if (baseTransit != Long.MIN_VALUE && (transit < baseTransit - CLOCK_JUMP_MS || transit > baseTransit + CLOCK_JUMP_MS)) {
             transits.clear()
             delays.clear()
+            longTransits.clear()
             queue.clear()
             baseTransit = Long.MIN_VALUE
         }
@@ -146,6 +153,13 @@ class VideoPipeline(private val tag: String) {
 
         delays.addLast(longArrayOf(now, transit - baseTransit))
         while (delays.first()[0] < now - JITTER_WINDOW_MS) delays.removeFirst()
+
+        // The short base window follows a slowly filling router queue, which hides it from jitter. Compare against
+        // the best transit of the last minute instead: a growing gap means we are sending more than the path carries.
+        longTransits.addLast(longArrayOf(now, transit))
+        while (longTransits.first()[0] < now - QUEUE_WINDOW_MS) longTransits.removeFirst()
+        queueSum += transit - longTransits.minOf { it[1] }
+        queueCount++
     }
 
     private fun jitterP95(): Long {
@@ -240,8 +254,10 @@ class VideoPipeline(private val tag: String) {
                     senderFps = senderFps,
                     senderSendMs = senderSendMs,
                     senderIntervalMs = senderIntervalMs,
+                    queueMs = if (queueCount > 0) queueSum / queueCount else 0,
                 ).also {
                     received = 0; shown = 0; lost = 0; recovered = 0; lateDropped = 0; bytes = 0; decodeMs = 0
+                    queueSum = 0; queueCount = 0
                     windowStart = now
                 }
             }
@@ -252,7 +268,7 @@ class VideoPipeline(private val tag: String) {
                     "stats[${transport()}]: ${stats.width}x${stats.height} shown ${stats.shownFps} fps | " +
                         "received ${"%.1f".format(stats.receivedFps)} fps | loss ${"%.1f".format(stats.lossPercent)}% | " +
                         "fec fixed ${stats.recoveredChunks} | late ${stats.lateDropped} | jitter ${stats.jitterMs} ms | " +
-                        "buffer ${stats.bufferMs} ms | ${stats.kbps} kbps | decode ${stats.decodeMs} ms | " +
+                        "buffer ${stats.bufferMs} ms | queue ${stats.queueMs} ms | ${stats.kbps} kbps | decode ${stats.decodeMs} ms | " +
                         "camera sent ${"%.1f".format(stats.senderFps)} fps, send ${stats.senderSendMs} ms"
                 )
             }
@@ -264,6 +280,7 @@ class VideoPipeline(private val tag: String) {
         const val MAX_QUEUE = 90
         const val BASE_WINDOW_MS = 10_000L
         const val JITTER_WINDOW_MS = 5_000L
+        const val QUEUE_WINDOW_MS = 60_000L
         const val CLOCK_JUMP_MS = 30_000L
         const val DECAY_MS_PER_SECOND = 40L
         const val MAX_WAIT_MS = 15L

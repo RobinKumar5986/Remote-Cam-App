@@ -104,6 +104,7 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { ble.p2pInfo.collect { info -> if (info != null) _ui.update { it.copy(cameraP2p = info) } } }
         viewModelScope.launch { remote.phase.collect { phase -> _ui.update { it.copy(remotePhase = phase) } } }
         viewModelScope.launch { remote.localEndpoint.collect { ep -> _ui.update { it.copy(phoneEndpoint = ep) } } }
+        viewModelScope.launch { remote.sessionId.collect { sid -> _ui.update { it.copy(ownSessionId = sid) } } }
         viewModelScope.launch { cloud.link.collect { link -> _ui.update { it.copy(cloudLink = link) } } }
         viewModelScope.launch { cloud.cameraOnline.collect { online -> _ui.update { it.copy(cameraOnline = online) } } }
         viewModelScope.launch {
@@ -337,8 +338,11 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startStream() {
+        if (_ui.value.cameraInUse) return
         _ui.update { it.copy(videoNote = null) }
+        val remoteMode = remote.isActive || _ui.value.remoteOnly
         if (remote.isActive && _ui.value.stream is StreamStatus.Error) remote.close("retrying")
+        abr.useRemoteProfile(remoteMode)
         abr.onStreamStarted()
         if (remote.isActive) {
             remote.start(abr.settings)
@@ -427,6 +431,7 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun openRemoteLink(startWith: StreamSettings?) {
+        if (_ui.value.cameraInUse) return
         val device = _ui.value.device ?: return
         viewModelScope.launch {
             stream.disconnect("switching to remote link")
@@ -441,7 +446,7 @@ class RemoteCamViewModel(app: Application) : AndroidViewModel(app) {
                 remote.fail("The camera hasn't found its public address yet. Wait a few seconds and try again.")
                 return@launch
             }
-            val command = RemoteCamProtocol.Ble.p2p(local.host, local.port)
+            val command = RemoteCamProtocol.Ble.p2p(local.host, local.port, replaces = _ui.value.ownSessionId)
             val token = when (route) {
                 SignalVia.Bluetooth -> device.token.takeIf { ble.send(command) }
                 else -> cloud.send(command)?.let(cloud::linkToken)

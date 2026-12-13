@@ -142,7 +142,7 @@ private fun LinkCard(state: RemoteCamUiState, actions: CameraActions) {
             PrimaryButton(
                 text = "Connect directly",
                 onClick = actions.onConnectRemote,
-                enabled = state.signalRoute != null && camera?.isKnown == true,
+                enabled = state.signalRoute != null && camera?.isKnown == true && !state.cameraInUse,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

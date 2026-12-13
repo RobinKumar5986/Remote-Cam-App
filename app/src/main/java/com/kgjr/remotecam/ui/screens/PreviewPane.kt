@@ -112,6 +112,7 @@ private fun StatsBar(link: LinkStats, modifier: Modifier) {
     ) {
         Stat("Buffer", "${link.bufferMs} ms")
         Stat("Jitter", "${link.jitterMs} ms")
+        Stat("Delay", "+${link.queueMs} ms", if (link.queueMs > 400) RcColors.Warning else RcColors.TextPrimary)
         Stat("Loss", "%.1f%%".format(link.lossPercent), if (link.lossPercent > 3f) RcColors.Warning else RcColors.TextPrimary)
         Stat("FEC", "${link.recoveredChunks}")
         Stat("Rate", formatRate(link.kbps))
@@ -153,6 +154,7 @@ private fun placeholderText(state: RemoteCamUiState): Pair<String, String> {
         stream is StreamStatus.Streaming -> "Waiting for frames" to "The first image is on its way."
         state.videoNote != null -> "Video stopped" to "${state.videoNote} Press Start video to watch again."
         state.remoteOnly && state.cameraReachable == false -> "Camera offline" to "It will show up here as soon as it's back online."
+        state.cameraInUse -> "Camera in use" to "Someone else is watching this camera right now. You can watch when they stop."
         state.canShowCamera -> "Camera ready" to "Press Start video to watch."
         state.remoteOnly -> "Reaching the camera" to "Connecting through the internet broker."
         state.bleLink != BleLink.Ready -> "Connecting" to "Talking to the camera over Bluetooth."
